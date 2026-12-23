@@ -270,6 +270,15 @@ bool StateMachine::update() {
         }
     }
 
+    // The front panel is locked in REMOTE mode, so a menu left open could not be
+    // closed and would hide the RMT badge. An EEPROM write keeps its screen until done.
+    if (Cli::isRemoteMode() && !tpsEepromWorkflow.isBusy() &&
+        (_state == AppState::MENU || _state == AppState::ADJUST)) {
+        LOG_INFO("Remote mode, returning to MAIN");
+        transitionTo(AppState::MAIN);
+        needs_refresh = true;
+    }
+
     // Check for menu timeout (return to MAIN after inactivity)
     if (_state == AppState::MENU || _state == AppState::ADJUST) {
         int64_t idle_ms = absolute_time_diff_us(_last_activity_time, get_absolute_time()) / 1000;
@@ -1066,9 +1075,10 @@ void StateMachine::transitionTo(AppState new_state) {
             // Auto-output on boot: enable load switch after boot completes
             if (_previous_state == AppState::BOOT && settings.isAutoOutput()) {
                 if (pdManager.isRequestedContractSatisfied()) {
-                    hw.powerMonitor.getDiagnoseAlert();  // Clear INA228 fault latch
-                    hw.loadSwitch.on();
-                    LOG_INFO("Auto-output enabled on boot");
+                    // Same gate as the button and CLI: refuses if the INA228 is missing.
+                    if (setLoadSwitch(true) == OutputResult::OK) {
+                        LOG_INFO("Auto-output enabled on boot");
+                    }
                 } else {
                     LOG_WARN("Auto-output suppressed on boot: startup contract unresolved");
                 }
