@@ -2059,10 +2059,13 @@ bool PdManager::isReadyForAutoOutput() const {
     }
     if (isVoltageLeftToTps() && !is_nil_time(_restore_start)) {
         // Some chargers answer late, or offer 5 V alone first: more may still come.
+        const uint32_t since_boot_ms = absolute_time_diff_us(_restore_start, now) / 1000;
         if (isAtDefaultVoltage()) {
-            return absolute_time_diff_us(_restore_start, now) / 1000 >= RESTORE_NO_PDO_TIMEOUT_MS;
+            return since_boot_ms >= RESTORE_NO_PDO_TIMEOUT_MS;
         }
-        return _vbus_settling.msAtContract(to_ms_since_boot(now), _active_contract.voltage_mv) >= HIGHEST_OUTPUT_HOLD_MS;
+        // The EPR probe comes after the first contract: wait from both.
+        return since_boot_ms >= HIGHEST_OUTPUT_HOLD_MS &&
+               _vbus_settling.msAtContract(to_ms_since_boot(now), _active_contract.voltage_mv) >= HIGHEST_OUTPUT_HOLD_MS;
     }
     return true;
 }
