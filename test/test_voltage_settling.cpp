@@ -1,0 +1,96 @@
+// Host unit tests for src/utils/voltage_settling.h: when has VBUS arrived at the contract?
+
+#include <snitch/snitch.hpp>
+
+#include "utils/voltage_settling.h"
+
+namespace {
+
+// Feeds a linear VBUS ramp every 10 ms and returns when the voltage first counts as settled.
+struct Ramp {
+    VoltageSettling v;
+    uint32_t now = 1000;
+
+    void hold(uint32_t contract_mv, uint32_t vbus_mv, uint32_t ms) {
+        for (uint32_t t = 0; t < ms; t += 10, now += 10) v.update(now, contract_mv, vbus_mv);
+    }
+    // Contract changes at once, VBUS starts after delay_ms and takes ramp_ms.
+    uint32_t settledAfter(uint32_t from_mv, uint32_t to_mv, uint32_t delay_ms, uint32_t ramp_ms) {
+        for (uint32_t t = 0; t < 5000; t += 10, now += 10) {
+            int32_t mv = static_cast<int32_t>(to_mv);
+            if (t < delay_ms) {
+                mv = static_cast<int32_t>(from_mv);
+            } else if (t < delay_ms + ramp_ms) {
+                mv = static_cast<int32_t>(from_mv) + (static_cast<int32_t>(to_mv) - static_cast<int32_t>(from_mv)) *
+                                                         static_cast<int32_t>(t - delay_ms) / static_cast<int32_t>(ramp_ms);
+            }
+            v.update(now, to_mv, static_cast<uint32_t>(mv));
+            if (v.isSettled(now, to_mv, 250)) return t;
+        }
+        return 5000;
+    }
+};
+
+} // namespace
+
+TEST_CASE("VBUS counts as settled only after the ramp has ended", "[voltage_settling]") {
+    const uint32_t pairs[][2] = {{5000, 20000}, {20000, 5000}, {20000, 9000}, {28000, 48000},
+                                 {36000, 48000}, {40000, 36000}, {48000, 43000}, {36000, 40000}, {20000, 18000}};
+    for (const auto& p : pairs) {
+        for (uint32_t ramp_ms : {20u, 250u, 600u, 900u}) {
+            Ramp r;
+            r.hold(p[0], p[0], 500);
+            const uint32_t t = r.settledAfter(p[0], p[1], 50, ramp_ms);
+            CAPTURE(p[0], p[1], ramp_ms, t);
+            CHECK(t >= 50 + ramp_ms);  // Never while it moves
+            CHECK(t <= 1500);          // And not much later
+        }
+    }
+}
+
+TEST_CASE("A fast supply is recognised quickly", "[voltage_settling]") {
+    Ramp r;
+    r.hold(5000, 5000, 500);
+    CHECK(r.settledAfter(5000, 20000, 30, 50) <= 400);
+}
+
+TEST_CASE("A supply that arrives before the contract is read is not mistaken for a nearby one", "[voltage_settling]") {
+    for (uint32_t from_mv : {5000u, 20000u, 28000u, 36000u}) {
+        const uint32_t to_mv = from_mv == 5000 ? 20000 : from_mv == 20000 ? 28000 : from_mv == 28000 ? 36000 : 48000;
+        Ramp r;
+        r.hold(from_mv, from_mv, 500);
+        r.hold(from_mv, to_mv, 30);  // VBUS moved, contract not read yet
+        CHECK(r.settledAfter(to_mv, to_mv, 0, 10) <= 300);
+    }
+}
+
+TEST_CASE("A nearby old voltage needs the full transition time", "[voltage_settling]") {
+    Ramp r;
+    r.hold(40000, 40000, 500);
+    // The supply waits 600 ms before it moves: 40 V looks steady and close to 36 V meanwhile
+    CHECK(r.settledAfter(40000, 36000, 600, 100) >= 1000);
+}
+
+TEST_CASE("Tuning steps and ADC errors do not restart the wait", "[voltage_settling]") {
+    Ramp r;
+    r.hold(9000, 9400, 500);  // ADC 4 % off
+    CHECK(r.v.isSettled(r.now, 9000, 250));
+    r.v.update(r.now, 9040, 9440);
+    CHECK(r.v.isSettled(r.now, 9040, 250));
+}
+
+TEST_CASE("No contract, another contract or a wrong voltage is never settled", "[voltage_settling]") {
+    Ramp r;
+    CHECK_FALSE(r.v.isSettled(r.now, 5000, 0));
+    r.hold(0, 5000, 500);
+    CHECK_FALSE(r.v.isSettled(r.now, 0, 0));
+    r.hold(20000, 5000, 3000);
+    CHECK_FALSE(r.v.isSettled(r.now, 20000, 250));
+    CHECK(r.v.msSinceChange(r.now) >= 2900);
+    r.hold(20000, 20000, 500);
+    CHECK(r.v.isSettled(r.now, 20000, 250));
+    CHECK_FALSE(r.v.isSettled(r.now, 28000, 250));  // Contract changed since the last update
+    r.hold(0, 20000, 10);                           // One failed read restarts the window
+    r.hold(20000, 20000, 100);
+    CHECK_FALSE(r.v.isSettled(r.now, 20000, 250));
+}

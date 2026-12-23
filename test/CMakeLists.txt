@@ -54,6 +54,7 @@ add_executable(pd240w_tests
     test_programmable_tuning.cpp
     test_cc_regulation.cpp
     test_restore_guard.cpp
+    test_voltage_settling.cpp
 )
 
 # The tested logic headers assume a "native" (non-embedded) TPS26750 platform so

@@ -531,7 +531,7 @@ void StateMachine::handleBootState() {
     // Stage 3: Show "Ready!" briefly, then transition to MAIN
     if (_boot_stage >= 3) {
         pdManager.armStartupRestore();
-        if (!pdManager.isRequestedContractSatisfied()) {
+        if (!pdManager.isStartupContractReady()) {
             _boot_ready_time = nil_time;
         } else {
         if (is_nil_time(_boot_ready_time)) {
@@ -1356,7 +1356,8 @@ void StateMachine::serviceAutoOutput() {
         _auto_output_pending = false;  // Turned off while the restore was running
         return;
     }
-    if (pdManager.isVoltageInTransition()) {
+    // The contract is reported before VBUS moves: also wait for the measured voltage.
+    if (pdManager.isVoltageInTransition() || !pdManager.isVbusAtContract()) {
         return;
     }
     if (!pdManager.isRequestedContractSatisfied() || pdManager.isStartupContractAbandoned()) {
@@ -1452,7 +1453,7 @@ uint8_t StateMachine::getBootProgress() const {
         if (elapsed_ms > AppConfig::BOOT_PDO_TIMEOUT_MS) elapsed_ms = AppConfig::BOOT_PDO_TIMEOUT_MS;
         return static_cast<uint8_t>(30 + elapsed_ms * 25 / AppConfig::BOOT_PDO_TIMEOUT_MS);
     }
-    if (_boot_stage >= 3 && !pdManager.hasPendingRequestedContract()) return 100;
+    if (_boot_stage >= 3 && pdManager.isStartupContractReady()) return 100;
 
     const float target_v = settings.getLastRequestedVoltageMv() / 1000.0f;
     const float vbus_v = safety.getState().vbus_voltage_v;
@@ -1465,7 +1466,10 @@ const char* StateMachine::getBootStageMessage() const {
     if (_boot_patch_active) {
         return "Loading PD config...";
     }
-    if (_boot_stage >= 2 && pdManager.hasPendingRequestedContract()) {
+    if (_boot_stage >= 3 && !pdManager.isStartupContractReady()) {
+        return pdManager.hasPdos() ? "Restoring voltage..." : "Waiting for charger...";
+    }
+    if (_boot_stage == 2 && pdManager.hasPendingRequestedContract()) {
         return "Restoring voltage...";
     }
     if (_boot_stage < BOOT_STAGE_COUNT) {

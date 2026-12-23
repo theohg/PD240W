@@ -5,6 +5,7 @@
 #include "config/app_config.h"
 #include "tps26750.h"
 #include "logic/pd_diagnostics.h"  // DetectedCableRating + pure PD domain logic (P4-testable)
+#include "utils/voltage_settling.h"
 
 // ============================================================================
 // USB Power Delivery Manager
@@ -179,6 +180,11 @@ public:
     // VBUS is on its way to another voltage, possibly through intermediate steps.
     bool isVoltageInTransition() const;
 
+    // Measured VBUS has stopped at the active contract, whatever its voltage. Bounded wait.
+    bool isVbusAtContract() const;
+    // The voltage the board starts with is there: end of the boot screen.
+    bool isStartupContractReady() const { return isRequestedContractSatisfied() && isVbusAtContract(); }
+
     // Wait for PDOs with timeout (non-blocking polling, call repeatedly in loop)
     // Returns true when PDOs are available, false if still waiting
     bool waitForPdos(uint32_t timeout_ms);
@@ -333,16 +339,15 @@ private:
     bool _guard_reached;            // The target was measured on VBUS (or nothing to measure)
     absolute_time_t _tuning_hold_until;
     absolute_time_t _epr_settle_until;
-    // Measured VBUS inside the band around the active contract, and since when
-    absolute_time_t _vbus_settled_since;
-    uint32_t _vbus_settled_mv;
+    VoltageSettling _vbus_settling;             // Measured VBUS against the active contract
     absolute_time_t _next_vbus_check;
     absolute_time_t _next_contract_poll;
+    absolute_time_t _next_list_warning;
     static constexpr uint32_t VBUS_CHECK_MS = 10;
-    static constexpr float VBUS_SETTLED_MIN_RATIO = 0.88f;  // Wider than the ADC error, narrower
-    static constexpr float VBUS_SETTLED_MAX_RATIO = 1.12f;  // than any step of the climb
     static constexpr uint32_t EPR_STEP_STABLE_MS = 150;
-    static constexpr uint32_t EPR_TARGET_STABLE_MS = 250;
+    static constexpr uint32_t VBUS_TARGET_STABLE_MS = 250;
+    static constexpr uint32_t VBUS_MAX_WAIT_MS = 2000;   // When VBUS never matches the contract
+    static constexpr float UNANSWERED_MAX_VBUS_MV = 6000.0f;     // Above, a charger followed a request
     static constexpr uint32_t EPR_DIRECT_MIN_MV = 14000;    // Below, never request an EPR voltage directly
     static constexpr uint32_t CONTRACT_POLL_MS = 25;
     static constexpr uint32_t EPR_SETTLE_MS = 1000;   // Longest EPR supply transition
@@ -369,6 +374,7 @@ private:
     void serviceRestoreFallback();
     void trackVbusSettling();
     bool isVbusSettled(uint32_t stable_ms) const;
+    void notePreRequestContract();
     uint8_t readSourceCapabilities();
     void logPdRegisters(const char* when);  // Debug builds only
     bool sendStartupPrime();

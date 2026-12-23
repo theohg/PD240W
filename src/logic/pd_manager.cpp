@@ -231,10 +231,9 @@ PdManager::PdManager()
     , _guard_reached(false)
     , _tuning_hold_until(nil_time)
     , _epr_settle_until(nil_time)
-    , _vbus_settled_since(nil_time)
-    , _vbus_settled_mv(0)
     , _next_vbus_check(nil_time)
     , _next_contract_poll(nil_time)
+    , _next_list_warning(nil_time)
     , _prime_time(nil_time)
     , _prime_reached(nil_time)
 {
@@ -322,7 +321,11 @@ void PdManager::update() {
 
                 refreshActiveContract();
 
-                if (isRequestedContractReached()) {
+                // The previous contract can lie within tolerance of the requested one (PPS 20.04 V
+                // to fixed 20 V): leave the charger time to answer before trusting it.
+                const bool may_be_previous = current_voltage_mv == _pre_request_voltage_mv &&
+                                             elapsed_ms < POLLING_FALLBACK_MS;
+                if (isRequestedContractReached() && !may_be_previous) {
                     _negotiation_state = NegotiationState::SUCCESS;
                 } else if (contract_changed_from_pre_request && contract_changed_from_cached) {
                     LOG_INFO("Startup request still pending: holding %lumV @ %lumA while waiting for requested %lumV",
@@ -496,7 +499,10 @@ void PdManager::update() {
 uint8_t PdManager::readSourceCapabilities() {
     uint8_t count = hw.pdController.getSourceCapabilities(_pdo_cache, AppConfig::MAX_PDO_COUNT);
     if (count > 0 && !isPlausibleSourceList(_pdo_cache, count)) {
-        LOG_WARN("Ignoring an implausible charger profile list (%u PDOs, first %lumV)", count, _pdo_cache[0].voltage_mv);
+        if (absolute_time_diff_us(_next_list_warning, get_absolute_time()) >= 0) {
+            _next_list_warning = make_timeout_time_ms(1000);
+            LOG_WARN("Ignoring an implausible charger profile list (%u PDOs, first %lumV)", count, _pdo_cache[0].voltage_mv);
+        }
         return 0;  // Read again later
     }
     return count;
@@ -1011,8 +1017,7 @@ void PdManager::serviceEprEntry() {
 
 bool PdManager::sendFixedRequest(uint32_t voltage_mv, uint32_t current_ma) {
     // Store pre-request contract for polling fallback
-    _pre_request_voltage_mv = _active_contract.voltage_mv;
-    _pre_request_current_ma = _active_contract.current_ma;
+    notePreRequestContract();
     _requested_contract_type = RequestedContractType::FIXED;
     _requested_voltage_mv = voltage_mv;
     _requested_current_ma = current_ma;
@@ -1134,8 +1139,7 @@ bool PdManager::requestProgrammable(ProgrammableContract& self, ProgrammableCont
     }
 
     // Store pre-request contract for polling fallback
-    _pre_request_voltage_mv = _active_contract.voltage_mv;
-    _pre_request_current_ma = _active_contract.current_ma;
+    notePreRequestContract();
     _requested_contract_type = type;
     _requested_voltage_mv = voltage_mv;
     _requested_current_ma = current_ma;
@@ -1970,7 +1974,9 @@ bool PdManager::isVoltageInTransition() const {
     return isEprTransitionActive() || (_restore_active && _pdo_count > 0) ||
            (_negotiation_state == NegotiationState::REQUESTING &&
             _requested_voltage_mv > AppConfig::EPR_SPR_MAX_MV) ||
-           (!is_nil_time(_epr_settle_until) && !isVbusSettled(EPR_TARGET_STABLE_MS) &&
+           (!is_nil_time(_epr_settle_until) &&
+            // Measuring ends the wait early, except when an unanswered request may still land.
+            !(isRequestedContractReached() && isVbusSettled(VBUS_TARGET_STABLE_MS)) &&
             absolute_time_diff_us(get_absolute_time(), _epr_settle_until) > 0);
 }
 
@@ -1979,21 +1985,29 @@ void PdManager::trackVbusSettling() {
         return;
     }
     _next_vbus_check = make_timeout_time_ms(VBUS_CHECK_MS);
-    const uint32_t contract_mv = _active_contract.valid ? _active_contract.voltage_mv : 0;
-    const float vbus_mv = hw.adc.getVBUS() * 1000.0f;
-    if (contract_mv == 0 || contract_mv != _vbus_settled_mv ||
-        vbus_mv < contract_mv * VBUS_SETTLED_MIN_RATIO || vbus_mv > contract_mv * VBUS_SETTLED_MAX_RATIO) {
-        _vbus_settled_mv = contract_mv;
-        _vbus_settled_since = nil_time;
-    } else if (is_nil_time(_vbus_settled_since)) {
-        _vbus_settled_since = get_absolute_time();
-    }
+    _vbus_settling.update(to_ms_since_boot(get_absolute_time()),
+                          _active_contract.valid ? _active_contract.voltage_mv : 0,
+                          static_cast<uint32_t>(hw.adc.getVBUS() * 1000.0f));
 }
 
 bool PdManager::isVbusSettled(uint32_t stable_ms) const {
-    return _active_contract.valid && _active_contract.voltage_mv == _vbus_settled_mv &&
-           !is_nil_time(_vbus_settled_since) &&
-           absolute_time_diff_us(_vbus_settled_since, get_absolute_time()) / 1000 >= stable_ms;
+    return _active_contract.valid &&
+           _vbus_settling.isSettled(to_ms_since_boot(get_absolute_time()), _active_contract.voltage_mv, stable_ms);
+}
+
+bool PdManager::isVbusAtContract() const {
+    if (!_active_contract.valid || _active_contract.voltage_mv == 0) {
+        return true;  // Charger without PD: VBUS does not move
+    }
+    return isVbusSettled(VBUS_TARGET_STABLE_MS) ||
+           _vbus_settling.msSinceChange(to_ms_since_boot(get_absolute_time())) >= VBUS_MAX_WAIT_MS;
+}
+
+void PdManager::notePreRequestContract() {
+    if (!hw.pdController.getActiveContract(_pre_request_voltage_mv, _pre_request_current_ma)) {
+        _pre_request_voltage_mv = 0;
+        _pre_request_current_ma = 0;
+    }
 }
 
 bool PdManager::withdrawUnansweredRestore() {
@@ -2005,10 +2019,21 @@ bool PdManager::withdrawUnansweredRestore() {
     if (getPdoCount() > 0) {
         return false;
     }
+    refreshActiveContract();
+    if (isRequestedContractReached() && _requested_voltage_mv > 5000) {
+        cancelStartupRestore();  // The list is unreadable, but the saved contract is there
+        return true;
+    }
     // The TPS still holds the saved voltage from the pre-boot request and would follow it
     // as soon as the charger answers.
     cancelStartupRestore();
     sendFixedRequest(5000, AppConfig::STARTUP_REQUEST_MIN_MA);
+    if (hw.adc.getVBUS() * 1000.0f > UNANSWERED_MAX_VBUS_MV) {
+        // A charger did answer: VBUS is about to fall to 5 V. Keep the output off until then.
+        _restore_abandoned = true;
+        _epr_settle_until = make_timeout_time_ms(EPR_SETTLE_MS);
+        return false;
+    }
     clearRequestedContract();  // A charger without PD never answers
     _negotiation_state = NegotiationState::IDLE;
     return true;
@@ -2063,11 +2088,11 @@ void PdManager::serviceStartupRestore() {
     const bool better_target = wants_epr && has_epr && !_restore_saw_epr;
 
     if (found && _restore_requested && isRequestedContractReached() && !may_find_epr && !better_target) {
-        // The contract is reported when the charger accepts it: let an EPR ramp finish.
+        // The contract is reported when the charger accepts it: let VBUS arrive.
         if (is_nil_time(_restore_reached)) {
             _restore_reached = get_absolute_time();
         }
-        if (_active_contract.voltage_mv > AppConfig::EPR_SPR_MAX_MV && !isVbusSettled(EPR_TARGET_STABLE_MS) &&
+        if (!isVbusSettled(VBUS_TARGET_STABLE_MS) &&
             absolute_time_diff_us(_restore_reached, get_absolute_time()) / 1000 < EPR_SETTLE_MS) {
             _restore_next = make_timeout_time_ms(RESTORE_EPR_POLL_MS);
             return;

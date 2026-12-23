@@ -586,8 +586,9 @@ TEST_CASE("isPlausibleSourceList rejects corrupted reads", "[pd_diagnostics]") {
     CHECK_FALSE(isPlausibleSourceList(garbage, 2));
     CHECK_FALSE(isPlausibleSourceList(garbage + 1, 1));
 
-    const TPS26750_SourceCapability mixed[] = {fixed(5000, 3000), fixed(29450, 2550)};
-    CHECK_FALSE(isPlausibleSourceList(mixed, 2));
+    // Slightly out of specification, but usable
+    const TPS26750_SourceCapability odd[] = {fixed(5100, 3000), fixed(12000, 3000), fixed(24000, 5000)};
+    CHECK(isPlausibleSourceList(odd, 3));
 
     avs.voltage_mv = 51100;
     const TPS26750_SourceCapability too_high[] = {fixed(5000, 3000), avs};
