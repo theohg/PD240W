@@ -3,7 +3,8 @@ project(PD240W_Tests CXX)
 
 # Host-only unit-test build. Does NOT use the Pico SDK — it compiles the pure,
 # hardware-free logic headers directly and exercises them with Snitch.
-# See notes/UNIT_TEST.md for the full plan; this is the logic-layer slice.
+# See UNIT_TEST.md (PD240W_private/notes/) for the full plan; this is the
+# logic-layer slice.
 
 # Refuse in-source builds. Always configure into a subdirectory (test/build) so
 # generated CMake files never pollute the source tree.

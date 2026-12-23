@@ -36,6 +36,16 @@ jobs:
           fi
           echo "INA submodule pinned to $INA_TAG"
 
+      - name: Verify TPS submodule release pin
+        run: |
+          git -C external/tps26750_multiplatform fetch --force --tags origin
+          TPS_TAG=$(git -C external/tps26750_multiplatform describe --tags --exact-match 2>/dev/null || true)
+          if [ -z "$TPS_TAG" ]; then
+            echo "TPS submodule commit is not pinned to a tagged release"
+            exit 1
+          fi
+          echo "TPS submodule pinned to $TPS_TAG"
+
       - name: Configure
         env:
           PICO_SDK_PATH: /tmp/pico-sdk
@@ -46,7 +56,10 @@ jobs:
           # and catches optimization-dependent warnings. -DPD240W_WERROR=ON promotes
           # -Wall -Wextra on our sources to errors so any format-string or
           # dead-variable regression fails the PR instead of merging silently.
-          cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DPD240W_WERROR=ON ..
+          # STDIO transport is passed explicitly (must match release.yml / the
+          # shipping hardware) so it can never drift from a hand-edited default.
+          cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DPD240W_WERROR=ON \
+                -DPD240W_STDIO_UART=ON -DPD240W_STDIO_USB=OFF ..
 
       - name: Build
         run: |

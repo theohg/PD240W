@@ -101,9 +101,7 @@ cmake-build-*/
 # ============================================================================
 # Custom project files
 # ============================================================================
-dev_tools/
-notes/
-tools/
+PD240W_private/
 test/build/
 build/PD240W.uf2
 src/utils/tps26750_configs/

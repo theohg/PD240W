@@ -19,13 +19,32 @@
 // Declared as extern to avoid circular include with cli.h
 extern bool g_cli_log_enabled;
 
-// ANSI color codes for better readability (optional, works with most terminals)
-#define LOG_COLOR_RESET   "\033[0m"
-#define LOG_COLOR_RED     "\033[31m"
-#define LOG_COLOR_YELLOW  "\033[33m"
-#define LOG_COLOR_BLUE    "\033[34m"
-#define LOG_COLOR_CYAN    "\033[36m"
-#define LOG_COLOR_GREEN   "\033[32m"
+// ANSI color codes for better readability.
+//
+// OFF by default: this UART is shared with the SCPI command protocol, and raw
+// escape codes (e.g. "\x1b[32m[INFO]  \x1b[0m…") defeat a host parser that skips
+// plain "[INFO]"-prefixed lines — a board that resets mid-session then corrupts
+// the next reading with colour-wrapped boot spew. Build with
+// -DLOG_USE_ANSI_COLORS=1 for a human terminal.
+#ifndef LOG_USE_ANSI_COLORS
+    #define LOG_USE_ANSI_COLORS 0
+#endif
+
+#if LOG_USE_ANSI_COLORS
+    #define LOG_COLOR_RESET   "\033[0m"
+    #define LOG_COLOR_RED     "\033[31m"
+    #define LOG_COLOR_YELLOW  "\033[33m"
+    #define LOG_COLOR_BLUE    "\033[34m"
+    #define LOG_COLOR_CYAN    "\033[36m"
+    #define LOG_COLOR_GREEN   "\033[32m"
+#else
+    #define LOG_COLOR_RESET   ""
+    #define LOG_COLOR_RED     ""
+    #define LOG_COLOR_YELLOW  ""
+    #define LOG_COLOR_BLUE    ""
+    #define LOG_COLOR_CYAN    ""
+    #define LOG_COLOR_GREEN   ""
+#endif
 
 // Logging macros with color-coded prefixes
 #if DEBUG_BUILD

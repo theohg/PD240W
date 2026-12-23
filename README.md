@@ -41,7 +41,7 @@ Hackaday.io <img src="https://cdn.simpleicons.org/hackaday/F5A623" alt="Hackaday
 - **Settings Persistence**: User settings stored in RP2040 flash with CRC32 validation
 - **Auto PPS/AVS Tuning**: Closed-loop voltage correction for PPS/AVS charger output accuracy
 - **Charger Diagnostics**: On-device PD revision, charger identity, cable inference, and max-power reporting
-- **Remote CLI**: USB serial command interface for measurements, PD selection, and settings updates
+- **Remote CLI**: Serial command interface (UART console by default; USB CDC optional — see [CLI reference](src/cli/README.md)) for measurements, PD selection, and settings updates
 - **Energy Monitoring**: Tracks mAh delivered since boot via INA228 charge accumulator
 - **17V Buck Output**: Optional mock STO/SBC voltage for motor drive safety circuits
 - **Configurable**: Brightness, auto-dim, startup melody, auto-output on boot and more

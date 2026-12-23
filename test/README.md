@@ -79,6 +79,7 @@ Notes:
 | `test_settings_storage.cpp` | `src/logic/settings_storage.h` — flash-image CRC32 integrity, magic/version validation, v4/v5 → v6 migration, factory defaults, and the setter value clamps |
 | `test_thermal_monitor.cpp` | `src/logic/thermal_monitor.h` — the 3-band (caution/warning/fault) overtemperature FSM with 2 °C hysteresis, latching, edge signalling, and display-status level |
 | `test_programmable_tuning.cpp` | `src/logic/programmable_tuning.h` — the PPS/AVS auto-tuning corrector: convergence check, accumulating P-correction with ±clamp, and request-voltage clamp/step-align |
+| `test_cc_regulation.cpp` | `src/logic/cc_regulation.h` — the constant-current regulator step: R-estimate seeding/decay, the overcurrent-never-raises invariant, deadband, clamps/step-align, and a resistive-load convergence sim |
 
 ---
 

@@ -10,7 +10,7 @@ on:
 # This is a completely separate toolchain from the firmware build in ci.yml:
 # no Pico SDK, no ARM cross-compiler — just a native C++20 compiler running the
 # Snitch suite under AddressSanitizer + UndefinedBehaviorSanitizer.
-# See test/README.md and notes/UNIT_TEST.md.
+# See test/README.md (and UNIT_TEST.md in the private notes).
 
 jobs:
   host-tests:

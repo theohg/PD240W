@@ -39,6 +39,22 @@ include(pico_sdk_import.cmake)
 
 project(PD240W C CXX ASM)
 
+# Single-source the firmware version. src/config/version.h is authoritative
+# (About screen + CLI *IDN?); parse FIRMWARE_VERSION out of it and reuse the bare
+# X.Y.Z for pico_set_program_version (UF2/ELF metadata, read by `picotool info`).
+# This removes the old hand-synced duplicate and lets release.yml gate the tag
+# against a single value.
+# Re-run CMake when version.h changes so a bump always reaches the metadata.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${CMAKE_CURRENT_LIST_DIR}/src/config/version.h")
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/src/config/version.h" _pd240w_version_line
+     REGEX "FIRMWARE_VERSION[ \t]*=")
+string(REGEX MATCH "\"v?([0-9]+\\.[0-9]+\\.[0-9]+)\"" _pd240w_version_match "${_pd240w_version_line}")
+set(PD240W_VERSION "${CMAKE_MATCH_1}")
+if(NOT PD240W_VERSION)
+    message(FATAL_ERROR "Could not parse FIRMWARE_VERSION from src/config/version.h")
+endif()
+
 # Set the external flash size to 16MB (128Mbit) for the RP2040.
 # Single source of truth: drives the linker flash region (CMake var, below)
 # AND the C macro (compile definition, in target_compile_definitions further down).
@@ -124,7 +140,7 @@ set(PD240W_SOURCES
 add_executable(PD240W ${PD240W_SOURCES})
 
 pico_set_program_name(PD240W "PD240W")
-pico_set_program_version(PD240W "2.0.4")
+pico_set_program_version(PD240W "${PD240W_VERSION}")   # single-sourced from version.h
 
 # Enable warnings on our own sources only. Scoped via set_source_files_properties
 # rather than target_compile_options so the Pico SDK's own sources (compiled into
@@ -142,20 +158,31 @@ endif()
 set_source_files_properties(${PD240W_SOURCES} PROPERTIES COMPILE_OPTIONS "${PD240W_WARN_FLAGS}")
 
 # =============================================================================
-# STDIO Configuration - Choose ONE output method
+# STDIO Configuration - transport for logs + the serial CLI
 # =============================================================================
-# Option 1: UART on GPIO 16 (TX) and GPIO 29 (RX) - for debug probe/FTDI
-# Option 2: USB Serial - appears as /dev/ttyACM0 or COM port
+# These are CACHE OPTIONS, not hand-edited literals: CI/release pass the shipping
+# transport explicitly (see .github/workflows/*.yml) so the value can't silently
+# drift between commits the way the old `set(...)` toggle did.
 #
-# To switch: change the 1/0 values below and re-run CMake (not just ninja)
+#   PD240W_STDIO_UART : UART console on GPIO 16 (TX) / GPIO 29 (RX)
+#   PD240W_STDIO_USB  : native USB CDC (/dev/ttyACM* or COM port)
+#
+# Shipped images default to UART: on the current PCB the board's USB-C port is the
+# PD input and is unavailable as a CLI/debug port while a charger is connected, so
+# the CLI runs over UART (native USB CDC also needs the D+/D- rework — see README).
+# A dedicated debug/CLI USB-C port is planned for V2 hardware; enable it then with
+# -DPD240W_STDIO_USB=ON. Both backends may be on at once (Pico SDK supports it).
+#
+# Override at configure time, e.g.: cmake -DPD240W_STDIO_USB=ON -DPD240W_STDIO_UART=OFF ..
 # =============================================================================
-set(STDIO_UART 1)   # Set to 1 for UART output, 0 to disable
-set(STDIO_USB  0)   # Set to 1 for USB serial output, 0 to disable
+option(PD240W_STDIO_UART "Enable stdio (logs + CLI) over the UART console" ON)
+option(PD240W_STDIO_USB  "Enable stdio (logs + CLI) over native USB CDC"    OFF)
 
-pico_enable_stdio_uart(PD240W ${STDIO_UART})
-pico_enable_stdio_usb(PD240W ${STDIO_USB})
+pico_enable_stdio_uart(PD240W ${PD240W_STDIO_UART})
+pico_enable_stdio_usb(PD240W ${PD240W_STDIO_USB})
 
-# Get build timestamp (updates on each build)
+# Get build timestamp. NOTE: string(TIMESTAMP) runs at CONFIGURE time, so this
+# only refreshes on `cmake ..`, not on incremental `ninja` builds.
 string(TIMESTAMP BUILD_TIMESTAMP "%b %d %Y" UTC)
 
 # ADD THESE LINES TO SET YOUR CUSTOM PINS:
@@ -166,7 +193,7 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
   PICO_DEFAULT_UART_BAUD_RATE=115200
   # Make the C code (About screen, settings storage) see the real flash size.
   PICO_FLASH_SIZE_BYTES=${PICO_FLASH_SIZE_BYTES}
-  # Build date from CMake (always updates on rebuild)
+  # Build date from CMake (updates on reconfigure, not on incremental ninja)
   BUILD_DATE="${BUILD_TIMESTAMP}"
     INA228_FW_VERSION="${INA228_FIRMWARE_VERSION}"
     TPS26750_FW_VERSION="${TPS26750_FIRMWARE_VERSION}"
