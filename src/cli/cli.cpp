@@ -4,6 +4,7 @@
 #include <cstring>
 #include <cctype>
 #include "pico/stdlib.h"
+#include "utils/boot_log.h"
 
 // ============================================================================
 // CLI Core — Line buffering, command dispatch, response formatting
@@ -50,6 +51,9 @@ static const CommandEntry commands[] = {
     {"SYST:STAT",    true,  false, CliCmd::systStat},
     {"SYST:UPTIME",  true,  false, CliCmd::systUptime},
     {"SYST:RESET",   true,  false, CliCmd::systReset},
+#if PD240W_BOOT_LOG
+    {"SYST:BOOTLOG", true,  false, [](const char*) { BootLog::dump(); }},
+#endif
     {"SYST:REBOOT",  false, true,  CliCmd::systReboot},
     {"SYST:BOOTSEL", false, true,  CliCmd::systBootsel},
     {"SYST:LOC",     false, true,  CliCmd::systLoc},

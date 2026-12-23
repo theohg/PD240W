@@ -1,5 +1,6 @@
 #include "hardware.h"
 #include "config/app_config.h"
+#include "utils/boot_log.h"
 #include "utils/logging.h"
 #include "config/version.h"
 #include "utils/tps_eeprom_loader.h"
@@ -27,6 +28,9 @@ void Hardware::init() {
     // adaptively during the boot screen via pdManager.waitForPdos()
     sleep_ms(50);
     stdio_init_all();
+#if PD240W_BOOT_LOG
+    BootLog::init();
+#endif
 
     LOG_SEPARATOR();
     LOG_INFO("%s %s - %s", Version::PRODUCT_NAME, Version::PRODUCT_SUBTITLE, Version::FIRMWARE_VERSION);

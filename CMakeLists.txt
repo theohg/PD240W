@@ -107,6 +107,7 @@ set(PD240W_SOURCES
         src/utils/tps_eeprom_loader.cpp
         src/utils/tps_patch_loader.cpp
         src/utils/tps26750_patch.c
+        src/utils/boot_log.cpp
 
         # Drivers
         src/drivers/buzzer/buzzer.cpp
@@ -178,6 +179,10 @@ set_source_files_properties(${PD240W_SOURCES} PROPERTIES COMPILE_OPTIONS "${PD24
 option(PD240W_STDIO_UART "Enable stdio (logs + CLI) over the UART console" ON)
 option(PD240W_STDIO_USB  "Enable stdio (logs + CLI) over native USB CDC"    OFF)
 
+# Diagnostic builds: keep the console output of the last boots in spare flash and print
+# it with SYST:BOOTLOG?. Also enables LOG_DEBUG. Never enable it for a release.
+option(PD240W_BOOT_LOG "Store the boot console output in flash (diagnostics)" OFF)
+
 pico_enable_stdio_uart(PD240W ${PD240W_STDIO_UART})
 pico_enable_stdio_usb(PD240W ${PD240W_STDIO_USB})
 
@@ -200,7 +205,8 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
   # Debug logging: enabled only for Debug builds. Release / MinSizeRel /
   # RelWithDebInfo compile LOG_DEBUG out (see src/utils/logging.h). Overrides the
   # header's fallback default of 1.
-  DEBUG_BUILD=$<IF:$<CONFIG:Debug>,1,0>
+  DEBUG_BUILD=$<IF:$<OR:$<CONFIG:Debug>,$<BOOL:${PD240W_BOOT_LOG}>>,1,0>
+  PD240W_BOOT_LOG=$<BOOL:${PD240W_BOOT_LOG}>
 )
 
 # Add the standard library to the build

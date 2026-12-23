@@ -12,6 +12,7 @@
 #include "logic/cc_controller.h"
 #include "cli/cli.h"
 #include "ui/display_manager.h"
+#include "utils/boot_log.h"
 
 // ============================================================================
 // PD240W Power Supply - Main Application
@@ -125,6 +126,9 @@ int main() {
         // ---------------------------------------------------------------------
         // Handles deferred flash saves to reduce wear
         settings.update();
+#if PD240W_BOOT_LOG
+        BootLog::update();
+#endif
 
         // ---------------------------------------------------------------------
         // 5. Update Display
