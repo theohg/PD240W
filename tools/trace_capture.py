@@ -75,9 +75,22 @@ def host_record(kind, payload):
 
 
 def record(args):
+    try:
+        sessions = record_sessions(args)
+    except KeyboardInterrupt:
+        sessions = -1  # Stopped by hand: the file is complete up to here
+    if not sessions:
+        sys.exit("No trace: is this a PD240W_TRACE firmware? See " + args.file + ".openocd")
+
+
+def record_sessions(args):
     openocd = find_openocd()
     commands = sorted((float(c.split(":", 1)[0]), c.split(":", 1)[1]) for c in args.command)
     log_path = Path(args.file + ".openocd")
+    for port in (CONSOLE_PORT, TRACE_PORT):
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                sys.exit(f"Port {port} is already in use: is another recording running?")
     begin = time.time()
     trace_bytes = sessions = 0
     with open(args.file, "wb") as out:
@@ -85,44 +98,47 @@ def record(args):
             log_path.write_text("")
             with open(log_path, "w") as log:
                 process = start_openocd(openocd, log)
-            sockets = connect(process)
-            if not sockets:
-                stop(process)
-                time.sleep(0.1)
-                continue
-            console, trace = sockets
-            sessions += 1
-            out.write(host_record("S", str(round(time.time() - begin, 3)).encode()))
-            # Trace records can be cut anywhere: only insert host records between whole ones.
-            pending = b""
-            alive = True
-            while alive and time.time() - begin < args.time:
-                while commands and time.time() - begin >= commands[0][0]:
-                    console.sendall(commands.pop(0)[1].encode() + b"\r\n")
-                for ready in select.select(sockets, [], [], 0.05)[0]:
-                    data = ready.recv(65536)
-                    if not data:
+            sockets = None
+            try:
+                sockets = connect(process)
+                if not sockets:
+                    time.sleep(0.1)
+                    continue
+                console, trace = sockets
+                sessions += 1
+                out.write(host_record("S", str(round(time.time() - begin, 3)).encode()))
+                # Trace records can be cut anywhere: only insert host records between whole ones.
+                pending = b""
+                alive = True
+                while alive and time.time() - begin < args.time:
+                    while commands and time.time() - begin >= commands[0][0]:
+                        console.sendall(commands.pop(0)[1].encode() + b"\r\n")
+                    for ready in select.select(sockets, [], [], 0.05)[0]:
+                        data = ready.recv(65536)
+                        if not data:
+                            alive = False
+                        elif ready is console:
+                            sys.stdout.write(data.decode(errors="replace"))
+                            sys.stdout.flush()
+                            for i in range(0, len(data), 200):
+                                out.write(host_record("C", data[i:i + 200]))
+                        else:
+                            trace_bytes += len(data)
+                            pending += data
+                            whole = whole_records(pending)
+                            out.write(pending[:whole])
+                            pending = pending[whole:]
+                    if process.poll() is not None or re.search(r"Failed to read|DAP|failed|lost", log_path.read_text()[-2000:]
+                                                               .split("Listening on port")[-1]):
                         alive = False
-                    elif ready is console:
-                        sys.stdout.write(data.decode(errors="replace"))
-                        sys.stdout.flush()
-                        for i in range(0, len(data), 200):
-                            out.write(host_record("C", data[i:i + 200]))
-                    else:
-                        trace_bytes += len(data)
-                        pending += data
-                        whole = whole_records(pending)
-                        out.write(pending[:whole])
-                        pending = pending[whole:]
-                if process.poll() is not None or re.search(r"Failed to read|DAP|failed|lost", log_path.read_text()[-2000:]
-                                                           .split("Listening on port")[-1]):
-                    alive = False
-            for s in sockets:
-                s.close()
-            stop(process)
+            except OSError:
+                pass  # Connection lost: start again
+            finally:
+                for s in sockets or []:
+                    s.close()
+                stop(process)
     print(f"\n{args.file}: {sessions} connection(s), {trace_bytes} trace bytes", file=sys.stderr)
-    if not sessions:
-        sys.exit("No trace: is this a PD240W_TRACE firmware? See " + str(log_path))
+    return sessions
 
 
 def whole_records(data):
