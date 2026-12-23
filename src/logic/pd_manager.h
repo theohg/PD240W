@@ -329,6 +329,7 @@ private:
     bool _restore_abandoned;
     absolute_time_t _guard_quiet_since;
     absolute_time_t _guard_held_since;
+    uint8_t _restore_fallback_pdos; // PDOs known when a fallback was accepted (0: not watching)
     bool _guard_reached;            // The target was measured on VBUS (or nothing to measure)
     absolute_time_t _tuning_hold_until;
     absolute_time_t _epr_settle_until;
@@ -341,6 +342,7 @@ private:
     static constexpr uint32_t RESTORE_TIMEOUT_MS = 12000;
     static constexpr uint32_t RESTORE_NO_PDO_TIMEOUT_MS = 5000;  // Probably not a PD charger
     static constexpr uint32_t RESTORE_POLL_MS = 300;
+    static constexpr uint32_t RESTORE_TARGET_TOLERANCE_MV = 100;  // PPS/AVS targets are rounded down
     static constexpr uint32_t RESTORE_EPR_WAIT_MS = 500;
     static constexpr uint32_t RESTORE_EPR_POLL_MS = 100;
     static constexpr uint32_t RESTORE_GUARD_HOLD_MS = 2000;
@@ -352,6 +354,7 @@ private:
     void serviceStartupRestore();
     void noteExplicitRequest();
     void serviceRestoreGuard();
+    void serviceRestoreFallback();
     void logPdRegisters(const char* when);  // Debug builds only
     bool sendStartupPrime();
 

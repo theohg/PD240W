@@ -24,8 +24,9 @@ constexpr uint8_t REACHED = 0xC3;
 constexpr uint8_t ENDED = 0xA5;
 
 // Power lost before the target was reached is probably the charger refusing it. Lost just
-// after, it is probably the user unplugging: that counts less, but still counts, so that
-// no kind of failure can loop forever. Three refusals or nine quick unplugs in a row block.
+// after, it is probably the user unplugging: that counts less, but still counts, so that a
+// charger giving up at that point cannot loop forever either. Three refusals or nine quick
+// unplugs in a row block. Power lost after ENDED is not counted at all.
 constexpr uint8_t COST_ATTEMPT = 3;
 constexpr uint8_t COST_REACHED = 1;
 constexpr uint8_t COST_LIMIT = 9;

@@ -227,6 +227,7 @@ PdManager::PdManager()
     , _restore_abandoned(false)
     , _guard_quiet_since(nil_time)
     , _guard_held_since(nil_time)
+    , _restore_fallback_pdos(0)
     , _guard_reached(false)
     , _tuning_hold_until(nil_time)
     , _epr_settle_until(nil_time)
@@ -420,6 +421,7 @@ void PdManager::update() {
 
     serviceEprEntry();
     serviceStartupRestore();
+    serviceRestoreFallback();
     serviceRestoreGuard();
 
     // Deferred PDO discovery: if PD revision is unknown, TPS26750 may have negotiated
@@ -1586,6 +1588,10 @@ bool PdManager::waitForPdos(uint32_t timeout_ms) {
 bool PdManager::negotiateStartupContract(bool allow_epr_wait) {
     _startup_restore_waiting_for_epr = false;
 
+    if (_restore_blocked) {
+        return false;  // Refused by the reboot-loop guard for this whole boot
+    }
+
     // Nothing to negotiate if no PDOs available
     if (!_pdos_valid || _pdo_count == 0) {
         LOG_DEBUG("No PDOs available for startup negotiation");
@@ -1892,6 +1898,7 @@ void PdManager::noteExplicitRequest() {
     // The user's choice replaces the saved contract and lets the restore try again next time.
     cancelStartupRestore();
     _tuning_hold_until = nil_time;
+    _restore_fallback_pdos = 0;
     _restore_abandoned = true;
     _restore_guard_open = false;
     settings.endEprRestore();
@@ -1904,7 +1911,7 @@ void PdManager::serviceRestoreGuard() {
     if (!_guard_reached) {
         // Trust the measured voltage here, not the contract: it is reported before VBUS moves.
         const uint32_t contract_mv = _active_contract.valid ? _active_contract.voltage_mv : 0;
-        const bool held = contract_mv > AppConfig::EPR_SPR_MAX_MV && !isEprTransitionActive() &&
+        const bool held = isRequestedContractReached() && !isEprTransitionActive() &&
                           _negotiation_state != NegotiationState::REQUESTING &&
                           hw.adc.getVBUS() * 1000.0f >= contract_mv * RESTORE_REACHED_RATIO;
         if (!held) {
@@ -1961,6 +1968,31 @@ bool PdManager::withdrawUnansweredRestore() {
     return true;
 }
 
+void PdManager::serviceRestoreFallback() {
+    if (_restore_fallback_pdos == 0 || _negotiation_state == NegotiationState::REQUESTING ||
+        absolute_time_diff_us(_restore_next, get_absolute_time()) < 0) {
+        return;
+    }
+    if (hw.loadSwitch.read() ||
+        absolute_time_diff_us(_restore_start, get_absolute_time()) / 1000 >= RESTORE_TIMEOUT_MS) {
+        _restore_fallback_pdos = 0;
+        return;
+    }
+    // Some chargers publish 5 V alone first and the rest seconds later.
+    _restore_next = make_timeout_time_ms(RESTORE_EPR_WAIT_MS);
+    invalidatePdoCache();
+    if (getPdoCount() > _restore_fallback_pdos) {
+        LOG_INFO("Startup restore: the charger now offers %u PDOs, trying again", _pdo_count);
+        _restore_fallback_pdos = 0;
+        _restore_requested = false;
+        _restore_attempts = 0;
+        _restore_epr_probes = 0;
+        _restore_reached = nil_time;
+        _restore_start = get_absolute_time();
+        _restore_active = true;
+    }
+}
+
 void PdManager::serviceStartupRestore() {
     if (!_restore_active || _negotiation_state == NegotiationState::REQUESTING || isEprTransitionActive() ||
         absolute_time_diff_us(_restore_next, get_absolute_time()) < 0) {
@@ -1994,7 +2026,14 @@ void PdManager::serviceStartupRestore() {
             _restore_next = make_timeout_time_ms(RESTORE_EPR_POLL_MS);
             return;
         }
-        LOG_INFO("Startup restore: done at %lumV", _active_contract.voltage_mv);
+        const uint32_t target_mv = getSavedTargetVoltageMv(getSavedStartupContractSnapshot(), _pdo_cache, _pdo_count);
+        if (withinTolerance(_active_contract.voltage_mv, target_mv, RESTORE_TARGET_TOLERANCE_MV)) {
+            LOG_INFO("Startup restore: done at %lumV", _active_contract.voltage_mv);
+        } else {
+            LOG_INFO("Startup restore: %lumV not offered (%u PDOs), using %lumV",
+                     target_mv, _pdo_count, _active_contract.voltage_mv);
+            _restore_fallback_pdos = _pdo_count;
+        }
         _tuning_hold_until = make_timeout_time_ms(TUNING_HOLD_MS);
         cancelStartupRestore();
         return;
