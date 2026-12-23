@@ -1209,8 +1209,10 @@ EncoderEvent StateMachine::readEncoderEvent() {
         }
     } else {
         // Button not held - check ISR flag for any clicks we might have missed
-        // (e.g., very quick press between main loop iterations)
-        if (Interrupts::checkBtnEncClicked()) {
+        // (e.g., very quick press between main loop iterations). If the button is down
+        // by now, the press started after the read above: let the next iteration time
+        // it, otherwise the same press would click again on release.
+        if (Interrupts::checkBtnEncClicked() && !hw.btnEnc.isPressed()) {
             event = EncoderEvent::CLICK;
         }
     }
