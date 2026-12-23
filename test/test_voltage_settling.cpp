@@ -71,6 +71,26 @@ TEST_CASE("A nearby old voltage needs the full transition time", "[voltage_settl
     CHECK(r.settledAfter(40000, 36000, 600, 100) >= 1000);
 }
 
+TEST_CASE("Without a previous contract, VBUS starts from 5 V", "[voltage_settling]") {
+    for (uint32_t adc_error_mv : {0u, 360u}) {
+        for (uint32_t to_mv : {4500u, 5600u, 5900u}) {
+            Ramp r;
+            r.hold(0, 5000 + adc_error_mv, 500);
+            CAPTURE(adc_error_mv, to_mv);
+            CHECK(r.settledAfter(5000 + adc_error_mv, to_mv, 400, 500) >= 900);
+        }
+        Ramp same;
+        same.hold(0, 5000 + adc_error_mv, 500);
+        CHECK(same.settledAfter(5000 + adc_error_mv, 5000, 5000, 10) <= 300);  // 5 V contract: nothing moves
+    }
+}
+
+TEST_CASE("An outdated previous contract is not trusted", "[voltage_settling]") {
+    Ramp r;
+    r.hold(20000, 5000, 500);  // 20 V was announced, but VBUS has stayed at 5 V
+    CHECK(r.settledAfter(5000, 5900, 400, 500) >= 900);
+}
+
 TEST_CASE("Tuning steps and ADC errors do not restart the wait", "[voltage_settling]") {
     Ramp r;
     r.hold(9000, 9400, 500);  // ADC 4 % off
@@ -86,7 +106,8 @@ TEST_CASE("No contract, another contract or a wrong voltage is never settled", "
     CHECK_FALSE(r.v.isSettled(r.now, 0, 0));
     r.hold(20000, 5000, 3000);
     CHECK_FALSE(r.v.isSettled(r.now, 20000, 250));
-    CHECK(r.v.msSinceChange(r.now) >= 2900);
+    CHECK(r.v.msAtContract(r.now, 20000) >= 2900);
+    CHECK(r.v.msAtContract(r.now, 28000) == 0);  // Read since the last update
     r.hold(20000, 20000, 500);
     CHECK(r.v.isSettled(r.now, 20000, 250));
     CHECK_FALSE(r.v.isSettled(r.now, 28000, 250));  // Contract changed since the last update

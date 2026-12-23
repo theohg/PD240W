@@ -1357,7 +1357,12 @@ void StateMachine::serviceAutoOutput() {
         return;
     }
     // The contract is reported before VBUS moves: also wait for the measured voltage.
-    if (pdManager.isVoltageInTransition() || !pdManager.isVbusAtContract()) {
+    if (!pdManager.isReadyForAutoOutput()) {
+        return;
+    }
+    // The contract is only read once in a while: check that it has not just changed.
+    pdManager.refreshActiveContract();
+    if (!pdManager.isReadyForAutoOutput()) {
         return;
     }
     if (!pdManager.isRequestedContractSatisfied() || pdManager.isStartupContractAbandoned()) {

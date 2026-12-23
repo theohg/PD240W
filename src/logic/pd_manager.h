@@ -182,6 +182,8 @@ public:
 
     // Measured VBUS has stopped at the active contract, whatever its voltage. Bounded wait.
     bool isVbusAtContract() const;
+    // Auto-output only: the voltage is there and nothing can still move or cut it.
+    bool isReadyForAutoOutput() const;
     // The voltage the board starts with is there: end of the boot screen.
     bool isStartupContractReady() const { return isRequestedContractSatisfied() && isVbusAtContract(); }
 
@@ -309,6 +311,8 @@ private:
     RequestedContractType _epr_deferred_contract_type;  // Deferred contract type for EPR exit step 3
     int8_t _epr_deferred_pdo_index;             // PDO cache index of user's target (-1 = fallback search)
     absolute_time_t _epr_exit_start;            // Timeout tracking for full sequence
+    bool _epr_exit_requesting;                  // request*() is called by the sequence, not by the user
+    bool _epr_exit_retarget;                    // The user chose another target during the last step
     static constexpr uint32_t EPR_EXIT_TIMEOUT_MS = 5000;   // Total timeout for 3-step sequence
     static constexpr uint32_t EPR_EXIT_SAFE_MV = 5000;       // Intermediate 5V request voltage [mV]
     static constexpr uint32_t EPR_EXIT_SAFE_CURRENT_MA = 3000; // Intermediate 5V request current [mA]
@@ -329,6 +333,7 @@ private:
     bool _startup_requesting;       // request*() is called by the restore, not by the user
     uint8_t _restore_attempts;
     uint8_t _restore_epr_probes;
+    uint8_t _restore_list_size;     // PDOs at the previous poll
     absolute_time_t _restore_start;
     absolute_time_t _restore_next;
     absolute_time_t _restore_reached;
@@ -351,7 +356,7 @@ private:
     static constexpr uint32_t EPR_DIRECT_MIN_MV = 14000;    // Below, never request an EPR voltage directly
     static constexpr uint32_t CONTRACT_POLL_MS = 25;
     static constexpr uint32_t EPR_SETTLE_MS = 1000;   // Longest EPR supply transition
-    static constexpr uint32_t TUNING_HOLD_MS = 1000;  // Covers the "Ready!" screen
+    static constexpr uint32_t TUNING_HOLD_MS = 2500;  // Until auto-output is on (RESTORE_OUTPUT_HOLD_MS)
     static constexpr uint32_t TUNING_BOOT_HOLD_MS = 10000;  // Longer than the boot screen
     absolute_time_t _prime_time;
     absolute_time_t _prime_reached;
@@ -362,11 +367,13 @@ private:
     static constexpr uint32_t RESTORE_TARGET_TOLERANCE_MV = 100;  // PPS/AVS targets are rounded down
     static constexpr uint32_t RESTORE_EPR_WAIT_MS = 500;
     static constexpr uint32_t RESTORE_EPR_POLL_MS = 25;
-    static constexpr uint32_t RESTORE_GUARD_HOLD_MS = 2000;
+    static constexpr uint32_t RESTORE_GUARD_HOLD_MS = 3500;
     static constexpr uint32_t RESTORE_REACHED_HOLD_MS = 500;
+    static constexpr uint32_t RESTORE_OUTPUT_HOLD_MS = 1500;     // Auto-output after a guarded restore
+    static constexpr uint32_t HIGHEST_OUTPUT_HOLD_MS = 1500;     // Auto-output after boot, highest-voltage mode
     static constexpr float RESTORE_REACHED_RATIO = 0.85f;  // 28 V is 78 % of 36 V, the closest step
     static constexpr uint8_t RESTORE_MAX_ATTEMPTS = 3;
-    static constexpr uint8_t RESTORE_MAX_EPR_PROBES = 3;
+    static constexpr uint8_t RESTORE_MAX_EPR_PROBES = 4;
 
     void serviceStartupRestore();
     void noteExplicitRequest();
@@ -375,6 +382,10 @@ private:
     void trackVbusSettling();
     bool isVbusSettled(uint32_t stable_ms) const;
     void notePreRequestContract();
+    bool deferToEprExit(RequestedContractType type, uint32_t voltage_mv, uint32_t current_ma, int8_t pdo_index);
+    bool startEprExit(uint32_t avs_mv, uint32_t avs_ma, int8_t avs_index);
+    void requestDeferredTarget();
+    void pinDefaultVoltage();
     uint8_t readSourceCapabilities();
     void logPdRegisters(const char* when);  // Debug builds only
     bool sendStartupPrime();

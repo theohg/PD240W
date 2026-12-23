@@ -210,6 +210,8 @@ PdManager::PdManager()
     , _epr_deferred_contract_type(RequestedContractType::NONE)
     , _epr_deferred_pdo_index(-1)
     , _epr_exit_start(nil_time)
+    , _epr_exit_requesting(false)
+    , _epr_exit_retarget(false)
     , _epr_entry_target_mv(0)
     , _epr_entry_current_ma(0)
     , _epr_entry_next_step(nil_time)
@@ -221,6 +223,7 @@ PdManager::PdManager()
     , _startup_requesting(false)
     , _restore_attempts(0)
     , _restore_epr_probes(0)
+    , _restore_list_size(0)
     , _restore_start(nil_time)
     , _restore_next(nil_time)
     , _restore_reached(nil_time)
@@ -408,13 +411,7 @@ void PdManager::update() {
                          type_str,
                          _epr_deferred_voltage_mv, _epr_deferred_current_ma);
                 // Fire the user's actual request (EPR exit state prevents re-interception)
-                if (_epr_deferred_contract_type == RequestedContractType::PPS) {
-                    requestPpsVoltage(_epr_deferred_voltage_mv, _epr_deferred_current_ma, _epr_deferred_pdo_index);
-                } else if (_epr_deferred_contract_type == RequestedContractType::AVS) {
-                    requestAvsVoltage(_epr_deferred_voltage_mv, _epr_deferred_current_ma, _epr_deferred_pdo_index);
-                } else {
-                    requestFixedVoltage(_epr_deferred_voltage_mv, _epr_deferred_current_ma);
-                }
+                requestDeferredTarget();
                 break;
             }
 
@@ -423,6 +420,10 @@ void PdManager::update() {
                 refreshActiveContract();
                 LOG_INFO("EPR step 3/3 complete: safely transitioned to %lumV @ %lumA",
                          _active_contract.voltage_mv, _active_contract.current_ma);
+                if (_epr_exit_retarget) {
+                    _epr_exit_retarget = false;
+                    requestDeferredTarget();
+                }
                 break;
 
             case PdDiagnostics::EprExitAction::NONE:
@@ -904,8 +905,47 @@ bool PdManager::requestContract(const TPS26750_SourceCapability& pdo) {
     }
 }
 
+bool PdManager::deferToEprExit(RequestedContractType type, uint32_t voltage_mv, uint32_t current_ma, int8_t pdo_index) {
+    if (_epr_exit_state == EprExitState::NONE || _epr_exit_requesting) {
+        return false;
+    }
+    // The sequence must finish its steps, but the last choice wins.
+    LOG_INFO("EPR exit in progress: new target %lumV", voltage_mv);
+    _epr_deferred_contract_type = type;
+    _epr_deferred_voltage_mv = voltage_mv;
+    _epr_deferred_current_ma = current_ma;
+    _epr_deferred_pdo_index = pdo_index;
+    _epr_exit_retarget = _epr_exit_state == EprExitState::REQUESTING_TARGET;
+    return true;
+}
+
+bool PdManager::startEprExit(uint32_t avs_mv, uint32_t avs_ma, int8_t avs_index) {
+    _epr_exit_state = EprExitState::STEPPING_DOWN;
+    _epr_exit_start = get_absolute_time();
+    _epr_exit_retarget = false;
+    _epr_exit_requesting = true;
+    const bool sent = requestAvsVoltage(avs_mv, avs_ma, avs_index);
+    _epr_exit_requesting = false;
+    return sent;
+}
+
+void PdManager::requestDeferredTarget() {
+    _epr_exit_requesting = true;
+    if (_epr_deferred_contract_type == RequestedContractType::PPS) {
+        requestPpsVoltage(_epr_deferred_voltage_mv, _epr_deferred_current_ma, _epr_deferred_pdo_index);
+    } else if (_epr_deferred_contract_type == RequestedContractType::AVS) {
+        requestAvsVoltage(_epr_deferred_voltage_mv, _epr_deferred_current_ma, _epr_deferred_pdo_index);
+    } else {
+        requestFixedVoltage(_epr_deferred_voltage_mv, _epr_deferred_current_ma);
+    }
+    _epr_exit_requesting = false;
+}
+
 bool PdManager::requestFixedVoltage(uint32_t voltage_mv, uint32_t current_ma) {
     LOG_INFO("Requesting Fixed: %lumV @ %lumA", voltage_mv, current_ma);
+    if (deferToEprExit(RequestedContractType::FIXED, voltage_mv, current_ma, -1)) {
+        return true;
+    }
     cancelEprEntry();
     noteExplicitRequest();
 
@@ -919,9 +959,7 @@ bool PdManager::requestFixedVoltage(uint32_t voltage_mv, uint32_t current_ma) {
             _epr_deferred_voltage_mv    = voltage_mv;
             _epr_deferred_current_ma    = current_ma;
             _epr_deferred_contract_type = RequestedContractType::FIXED;
-            _epr_exit_state             = EprExitState::STEPPING_DOWN;
-            _epr_exit_start             = get_absolute_time();
-            return requestAvsVoltage(avs_v, avs_i, avs_idx);
+            return startEprExit(avs_v, avs_i, avs_idx);
         } else {
             LOG_WARN("EPR exit needed but no suitable AVS PDO found -- direct request (may reboot)");
         }
@@ -1043,6 +1081,9 @@ bool PdManager::sendFixedRequest(uint32_t voltage_mv, uint32_t current_ma) {
 
 bool PdManager::requestPpsVoltage(uint32_t voltage_mv, uint32_t current_ma, int8_t pdo_index) {
     LOG_INFO("Requesting PPS: %lumV @ %lumA (PDO index %d)", voltage_mv, current_ma, pdo_index);
+    if (deferToEprExit(RequestedContractType::PPS, voltage_mv, current_ma, pdo_index)) {
+        return true;
+    }
     cancelEprEntry();
     noteExplicitRequest();
 
@@ -1057,9 +1098,7 @@ bool PdManager::requestPpsVoltage(uint32_t voltage_mv, uint32_t current_ma, int8
             _epr_deferred_current_ma    = current_ma;
             _epr_deferred_contract_type = RequestedContractType::PPS;
             _epr_deferred_pdo_index     = pdo_index;
-            _epr_exit_state             = EprExitState::STEPPING_DOWN;
-            _epr_exit_start             = get_absolute_time();
-            return requestAvsVoltage(avs_v, avs_i, avs_idx);
+            return startEprExit(avs_v, avs_i, avs_idx);
         } else {
             LOG_WARN("EPR exit needed but no suitable AVS PDO found -- direct request (may reboot)");
         }
@@ -1072,6 +1111,9 @@ bool PdManager::requestPpsVoltage(uint32_t voltage_mv, uint32_t current_ma, int8
 
 bool PdManager::requestAvsVoltage(uint32_t voltage_mv, uint32_t current_ma, int8_t pdo_index) {
     LOG_INFO("Requesting AVS: %lumV @ %lumA (PDO index %d)", voltage_mv, current_ma, pdo_index);
+    if (deferToEprExit(RequestedContractType::AVS, voltage_mv, current_ma, pdo_index)) {
+        return true;
+    }
     cancelEprEntry();
     noteExplicitRequest();
 
@@ -1088,9 +1130,7 @@ bool PdManager::requestAvsVoltage(uint32_t voltage_mv, uint32_t current_ma, int8
             _epr_deferred_current_ma    = current_ma;
             _epr_deferred_contract_type = RequestedContractType::AVS;
             _epr_deferred_pdo_index     = pdo_index;
-            _epr_exit_state             = EprExitState::STEPPING_DOWN;
-            _epr_exit_start             = get_absolute_time();
-            return requestAvsVoltage(avs_v, avs_i, avs_idx);  // re-entrant safe: state != NONE
+            return startEprExit(avs_v, avs_i, avs_idx);
         } else {
             LOG_WARN("EPR exit needed but no suitable AVS PDO found -- direct request (may reboot)");
         }
@@ -1936,7 +1976,7 @@ void PdManager::serviceRestoreGuard() {
     if (!_restore_guard_open) {
         return;
     }
-    if (!_guard_reached) {
+    if (!_restore_blocked) {
         // Trust the measured voltage here, not the contract: it is reported before VBUS moves.
         const uint32_t contract_mv = _active_contract.valid ? _active_contract.voltage_mv : 0;
         const bool held = isRequestedContractReached() && !isEprTransitionActive() &&
@@ -1946,7 +1986,8 @@ void PdManager::serviceRestoreGuard() {
             _guard_held_since = nil_time;
         } else if (is_nil_time(_guard_held_since)) {
             _guard_held_since = get_absolute_time();
-        } else if (absolute_time_diff_us(_guard_held_since, get_absolute_time()) / 1000 >= RESTORE_REACHED_HOLD_MS) {
+        } else if (!_guard_reached &&
+                   absolute_time_diff_us(_guard_held_since, get_absolute_time()) / 1000 >= RESTORE_REACHED_HOLD_MS) {
             _guard_reached = true;
             settings.markEprRestoreReached();
             LOG_INFO("Startup restore: %lumV measured and stable", contract_mv);
@@ -1995,12 +2036,45 @@ bool PdManager::isVbusSettled(uint32_t stable_ms) const {
            _vbus_settling.isSettled(to_ms_since_boot(get_absolute_time()), _active_contract.voltage_mv, stable_ms);
 }
 
+bool PdManager::isReadyForAutoOutput() const {
+    if (isVoltageInTransition() || !isVbusAtContract()) {
+        return false;
+    }
+    const absolute_time_t now = get_absolute_time();
+    if (_restore_guard_open && !_restore_blocked &&
+        (is_nil_time(_guard_held_since) ||
+         absolute_time_diff_us(_guard_held_since, now) / 1000 < RESTORE_OUTPUT_HOLD_MS)) {
+        return false;  // The charger may still cut the power: not with a load connected
+    }
+    if (_requested_contract_type == RequestedContractType::NONE && !is_nil_time(_restore_start)) {
+        // Nothing was requested: the TPS picks a voltage on its own, possibly later.
+        const uint32_t since_boot_ms = absolute_time_diff_us(_restore_start, now) / 1000;
+        const bool has_contract = _active_contract.valid && _active_contract.voltage_mv > 0;
+        return since_boot_ms >= (has_contract ? HIGHEST_OUTPUT_HOLD_MS : RESTORE_NO_PDO_TIMEOUT_MS);
+    }
+    return true;
+}
+
+void PdManager::pinDefaultVoltage() {
+    refreshActiveContract();
+    if (_requested_contract_type != RequestedContractType::NONE ||
+        (_active_contract.valid && _active_contract.voltage_mv > 0) ||
+        hw.adc.getVBUS() * 1000.0f > UNANSWERED_MAX_VBUS_MV) {
+        return;
+    }
+    // No charger has answered yet. Without this the TPS would raise VBUS under the load as
+    // soon as one does.
+    sendFixedRequest(5000, AppConfig::STARTUP_REQUEST_MIN_MA);
+    clearRequestedContract();
+    _negotiation_state = NegotiationState::IDLE;
+}
+
 bool PdManager::isVbusAtContract() const {
     if (!_active_contract.valid || _active_contract.voltage_mv == 0) {
         return true;  // Charger without PD: VBUS does not move
     }
     return isVbusSettled(VBUS_TARGET_STABLE_MS) ||
-           _vbus_settling.msSinceChange(to_ms_since_boot(get_absolute_time())) >= VBUS_MAX_WAIT_MS;
+           _vbus_settling.msAtContract(to_ms_since_boot(get_absolute_time()), _active_contract.voltage_mv) >= VBUS_MAX_WAIT_MS;
 }
 
 void PdManager::notePreRequestContract() {
@@ -2012,6 +2086,7 @@ void PdManager::notePreRequestContract() {
 
 bool PdManager::withdrawUnansweredRestore() {
     if (!_restore_active) {
+        pinDefaultVoltage();
         return true;
     }
     // The charger may have sent its PDOs since the last poll: then the restore goes on.
@@ -2080,6 +2155,11 @@ void PdManager::serviceStartupRestore() {
     invalidatePdoCache();
     bool found = getPdoCount() > 0;
     refreshActiveContract();
+
+    if (_pdo_count > _restore_list_size) {
+        _restore_epr_probes = 0;  // The charger is still publishing its profiles
+    }
+    _restore_list_size = _pdo_count;
 
     const bool wants_epr = snapshotPrefersEprRetry(getSavedStartupContractSnapshot());
     const bool has_epr = hasEprPdos(_pdo_cache, _pdo_count);
