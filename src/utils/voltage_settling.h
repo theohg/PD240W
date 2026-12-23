@@ -25,6 +25,16 @@ public:
     // Longest supply transition
     static constexpr uint32_t MAX_TRANSITION_MS = 1000;
 
+    /// Call when a voltage is requested. Chargers can report a contract after VBUS has already
+    /// moved: only the voltage before the request tells whether the two can be confused.
+    void noteRequest(uint32_t requested_mv) {
+        if (_request_mv != 0 && distance(requested_mv, _request_mv) * 100 <= _request_mv * SMALL_CHANGE_PERCENT) {
+            return;  // Same request again: VBUS may already follow the first one
+        }
+        _request_mv = requested_mv;
+        _before_request_mv = _rest_mv != 0 ? _rest_mv : DEFAULT_VBUS_MV;
+    }
+
     /// @param contract_mv Active contract, 0 when there is none.
     void update(uint32_t now_ms, uint32_t contract_mv, uint32_t vbus_mv) {
         if (!_started) {
@@ -95,14 +105,21 @@ private:
         }
     }
 
+    static bool isNearby(uint32_t contract_mv, uint32_t from_mv) {
+        return distance(contract_mv, from_mv) * 100 <= contract_mv * NEARBY_PERCENT;
+    }
+
     // Could the voltage before this contract pass for the new one? The previous contract is
     // exact, but it can be outdated: then the measured voltage tells where VBUS starts from.
     bool startsNearby(uint32_t contract_mv) const {
+        if (_request_mv != 0 && distance(contract_mv, _request_mv) * 100 <= _request_mv * SMALL_CHANGE_PERCENT) {
+            return isNearby(contract_mv, _before_request_mv);
+        }
         const uint32_t from_mv = _contract_mv != 0 ? _contract_mv : DEFAULT_VBUS_MV;
         if (_rest_mv != 0 && !inBand(from_mv, _rest_mv)) {
-            return distance(contract_mv, _rest_mv) * 100 <= contract_mv * NEARBY_PERCENT;
+            return isNearby(contract_mv, _rest_mv);
         }
-        return contract_mv != from_mv && distance(contract_mv, from_mv) * 100 <= contract_mv * NEARBY_PERCENT;
+        return contract_mv != from_mv && isNearby(contract_mv, from_mv);
     }
 
     bool _started = false;
@@ -112,6 +129,8 @@ private:
     uint32_t _anchor_mv = 0;
     uint32_t _anchor_ms = 0;
     uint32_t _rest_mv = 0;
+    uint32_t _request_mv = 0;         // 0: nothing requested yet
+    uint32_t _before_request_mv = 0;  // VBUS at rest before that request
     uint32_t _changed_ms = 0;
     uint32_t _steady_ms = 0;
     uint32_t _min_mv = 0;

@@ -64,6 +64,42 @@ TEST_CASE("A supply that arrives before the contract is read is not mistaken for
     }
 }
 
+TEST_CASE("A contract reported long after VBUS has arrived does not add a wait", "[voltage_settling]") {
+    // The Framework 240 W charger does this at every step
+    const uint32_t pairs[][2] = {{5000, 15000}, {5000, 20000}, {20000, 28000}, {28000, 48000}, {48000, 15000}};
+    for (const auto& p : pairs) {
+        Ramp r;
+        r.hold(p[0], p[0], 500);
+        r.v.noteRequest(p[1]);
+        r.hold(p[0], p[0], 200);
+        r.hold(p[0], p[1], 400);
+        r.v.noteRequest(p[1]);  // Sent again with the charger's current: still the same transition
+        r.hold(p[0], p[1], 100);
+        CAPTURE(p[0], p[1]);
+        CHECK(r.settledAfter(p[1], p[1], 0, 10) <= 300);
+    }
+}
+
+TEST_CASE("A request for a nearby voltage waits, even when the contract is reported late", "[voltage_settling]") {
+    for (uint32_t adc_error_mv : {0u, 360u}) {
+        Ramp r;
+        r.hold(20000, 20000, 500);  // Outdated contract: VBUS then rests at 5 V
+        r.hold(20000, 5000 + adc_error_mv, 500);
+        r.v.noteRequest(5900);
+        r.hold(20000, 5000 + adc_error_mv, 200);
+        CHECK(r.settledAfter(5000 + adc_error_mv, 5900, 400, 500) >= 900);
+    }
+}
+
+TEST_CASE("A contract nobody requested is judged by the measured voltage", "[voltage_settling]") {
+    Ramp r;
+    r.hold(5000, 5000, 500);
+    r.v.noteRequest(20000);
+    r.hold(20000, 20000, 500);
+    r.hold(20000, 9000, 500);  // The charger went to 9 V on its own, then to 9.5 V
+    CHECK(r.settledAfter(9000, 9500, 400, 500) >= 900);
+}
+
 TEST_CASE("A nearby old voltage needs the full transition time", "[voltage_settling]") {
     Ramp r;
     r.hold(40000, 40000, 500);

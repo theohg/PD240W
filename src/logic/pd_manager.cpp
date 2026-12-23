@@ -388,6 +388,7 @@ void PdManager::update() {
                 _pps.active = false;
                 _pps.voltage_mv = 0;
                 _pps.current_ma = 0;
+                _vbus_settling.noteRequest(EPR_EXIT_SAFE_MV);
                 if (!hw.pdController.requestFixedProfile(EPR_EXIT_SAFE_MV, EPR_EXIT_SAFE_CURRENT_MA)) {
                     LOG_ERROR("EPR exit: failed to request 5V Fixed -- aborting");
                     _epr_exit_state = EprExitState::NONE;
@@ -1070,6 +1071,7 @@ bool PdManager::sendFixedRequest(uint32_t voltage_mv, uint32_t current_ma) {
     _requested_voltage_mv = voltage_mv;
     _requested_current_ma = current_ma;
 
+    _vbus_settling.noteRequest(voltage_mv);
     bool success = hw.pdController.requestFixedProfile(voltage_mv, current_ma);
 
     if (success) {
@@ -1194,6 +1196,7 @@ bool PdManager::requestProgrammable(ProgrammableContract& self, ProgrammableCont
     _requested_voltage_mv = voltage_mv;
     _requested_current_ma = current_ma;
 
+    _vbus_settling.noteRequest(voltage_mv);
     bool success = want_avs
         ? hw.pdController.requestAVSProfile(voltage_mv, current_ma, pdo_min_mv, pdo_max_mv)
         : hw.pdController.requestPPSProfile(voltage_mv, current_ma, pdo_min_mv, pdo_max_mv);
