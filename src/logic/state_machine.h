@@ -88,7 +88,8 @@ enum class OutputResult {
     OK,
     FAULT_ACTIVE,       // load switch cannot be enabled while a fault is latched
     NOT_AVAILABLE,      // 17V buck requires VBUS >= MIN_VBUS_FOR_17V_MV
-    NO_POWER_MONITOR    // load switch refused: INA228 not initialized (no sensing/OCP)
+    NO_POWER_MONITOR,   // load switch refused: INA228 not initialized (no sensing/OCP)
+    VOLTAGE_CHANGING    // load switch refused: VBUS is climbing to the requested voltage
 };
 
 class StateMachine {
@@ -285,6 +286,8 @@ private:
 
     // Energy display mode (toggled by long press on MAIN when no PPS/AVS)
     bool _energy_display_mwh;       // false = mAh (default), true = mWh
+    bool _auto_output_pending;      // Boot auto-output waiting for the startup contract
+    void serviceAutoOutput();
 
 public:
     // Brightness state accessors (for display manager)

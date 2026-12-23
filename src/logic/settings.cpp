@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "logic/restore_guard.h"
 #include "config/app_config.h"
 #include "utils/logging.h"
 #include <cstring>
@@ -16,9 +17,29 @@ Settings settings;
 static constexpr uint32_t FLASH_TARGET_OFFSET = PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE;  // Last sector
 #define FLASH_TARGET_ADDR ((const uint8_t*)(XIP_BASE + FLASH_TARGET_OFFSET))
 
+// Boot-loop guard log: the sector just below the settings.
+static constexpr uint32_t GUARD_OFFSET = FLASH_TARGET_OFFSET - FLASH_SECTOR_SIZE;
+static const uint8_t* const GUARD_LOG = (const uint8_t*)(XIP_BASE + GUARD_OFFSET);
+
 namespace {
 
 using namespace SettingsStorage;
+
+// Append one byte to the guard log, erasing it first when full.
+void appendGuardByte(const RestoreGuard::State& state, uint8_t value) {
+    size_t index = state.next;
+    const bool full = index >= FLASH_SECTOR_SIZE;
+    if (full) index = 0;
+
+    uint8_t page[FLASH_PAGE_SIZE];
+    memset(page, RestoreGuard::BLANK, sizeof(page));  // 0xFF leaves existing bytes unchanged
+    page[index % FLASH_PAGE_SIZE] = value;
+
+    uint32_t interrupts = save_and_disable_interrupts();
+    if (full) flash_range_erase(GUARD_OFFSET, FLASH_SECTOR_SIZE);
+    flash_range_program(GUARD_OFFSET + (index / FLASH_PAGE_SIZE) * FLASH_PAGE_SIZE, page, FLASH_PAGE_SIZE);
+    restore_interrupts(interrupts);
+}
 
 // UserSettings layout, legacy V4/V5 structs, the CRC template, defaults, the
 // load/validate/migrate logic, and the value clamps now live in the pure,
@@ -245,6 +266,22 @@ void Settings::update() {
         if (_dirty) {
             saveToFlash();
         }
+    }
+}
+
+bool Settings::beginEprRestore() {
+    RestoreGuard::State state = RestoreGuard::scan(GUARD_LOG, FLASH_SECTOR_SIZE);
+    if (RestoreGuard::isBlocked(state)) {
+        return false;
+    }
+    appendGuardByte(state, RestoreGuard::ATTEMPT);
+    return true;
+}
+
+void Settings::endEprRestore() {
+    RestoreGuard::State state = RestoreGuard::scan(GUARD_LOG, FLASH_SECTOR_SIZE);
+    if (state.unfinished > 0) {
+        appendGuardByte(state, RestoreGuard::ENDED);
     }
 }
 

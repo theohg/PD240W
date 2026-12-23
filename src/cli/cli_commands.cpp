@@ -154,6 +154,7 @@ void outpSw(const char* arg) {
     switch (stateMachine.setLoadSwitch(val != 0)) {
         case OutputResult::FAULT_ACTIVE:     Cli::error("FAULT_ACTIVE");     return;
         case OutputResult::NO_POWER_MONITOR: Cli::error("NO_POWER_MONITOR"); return;
+        case OutputResult::VOLTAGE_CHANGING: Cli::error("VOLTAGE_CHANGING"); return;
         default: break;
     }
     Cli::respond("OK");

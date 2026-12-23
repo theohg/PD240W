@@ -162,6 +162,20 @@ public:
     // or below the remembered target until full PDO-based restore runs.
     bool primeStartupContract();
 
+    // Keep restoring the saved contract in the background until it is reached. The boot
+    // sequence only tries once, and a cold charger may answer too late or drop a request.
+    void armStartupRestore();
+    void cancelStartupRestore();
+    bool isStartupRestoreActive() const { return _restore_active; }
+    // The saved contract could not be restored: the voltage is not the one the user saved.
+    bool hasStartupRestoreFailed() const { return _restore_failed; }
+
+    // False while the 5 V request that precedes an EPR restore is still being negotiated.
+    bool isStartupPrimeSettled();
+
+    // The firmware is moving VBUS through intermediate voltages.
+    bool isVoltageInTransition() const { return isEprTransitionActive() || (_restore_active && _pdo_count > 0); }
+
     // Wait for PDOs with timeout (non-blocking polling, call repeatedly in loop)
     // Returns true when PDOs are available, false if still waiting
     bool waitForPdos(uint32_t timeout_ms);
@@ -296,6 +310,32 @@ private:
     uint32_t _epr_entry_current_ma;
     absolute_time_t _epr_entry_next_step;       // Settling deadline after a reached step
     static constexpr uint32_t EPR_ENTRY_SETTLE_MS = 200;
+
+    // Background startup restore (LAST_USED mode, see armStartupRestore)
+    bool _restore_active;
+    bool _restore_blocked;          // The boot-loop guard refused the restore
+    bool _restore_guard_open;       // This boot's attempt is recorded in the guard
+    bool _restore_requested;        // The saved contract was requested at least once
+    bool _restore_saw_epr;          // EPR PDOs were known when it was requested
+    bool _startup_requesting;       // request*() is called by the restore, not by the user
+    uint8_t _restore_attempts;
+    uint8_t _restore_epr_probes;
+    absolute_time_t _restore_start;
+    absolute_time_t _restore_next;
+    bool _restore_failed;
+    absolute_time_t _prime_time;
+    absolute_time_t _prime_reached;
+    static constexpr uint32_t PRIME_SETTLE_TIMEOUT_MS = 1000;
+    static constexpr uint32_t RESTORE_TIMEOUT_MS = 12000;
+    static constexpr uint32_t RESTORE_NO_PDO_TIMEOUT_MS = 5000;  // Probably not a PD charger
+    static constexpr uint32_t RESTORE_POLL_MS = 300;
+    static constexpr uint32_t RESTORE_EPR_WAIT_MS = 500;
+    static constexpr uint8_t RESTORE_MAX_ATTEMPTS = 3;
+    static constexpr uint8_t RESTORE_MAX_EPR_PROBES = 3;
+
+    void serviceStartupRestore();
+    void logPdRegisters(const char* when);  // Debug builds only
+    bool sendStartupPrime();
 
     void serviceEprEntry();
     void cancelEprEntry();

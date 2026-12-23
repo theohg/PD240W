@@ -81,7 +81,13 @@ public:
     bool isCcModeEnabled() const { return getCurrentLimitMode() == CurrentLimitMode::CC; }
 
     // Persistence
-    void requestSave();      // Request a debounced save (will save after 2s delay)
+    void requestSave();
+
+    // Boot-loop guard around restoring an EPR contract at startup (see restore_guard.h).
+    // Returns false when the last attempts all ended in a power loss: do not restore.
+    bool beginEprRestore();
+    // The attempt ended under control, or the user picked another contract.
+    void endEprRestore();      // Request a debounced save (will save after 2s delay)
     void update();           // Call in main loop to process pending saves
     bool saveToFlash();      // Force immediate save (bypasses debounce)
     bool loadFromFlash();

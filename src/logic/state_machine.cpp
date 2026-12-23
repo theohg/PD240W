@@ -149,6 +149,7 @@ StateMachine::StateMachine()
     , _contract_mode_value(2)
     , _contract_mode_adjusting(false)
     , _energy_display_mwh(false)
+    , _auto_output_pending(false)
 {}
 
 // ============================================================================
@@ -279,6 +280,8 @@ bool StateMachine::update() {
         needs_refresh = true;
     }
 
+    serviceAutoOutput();
+
     // Check for menu timeout (return to MAIN after inactivity)
     if (_state == AppState::MENU || _state == AppState::ADJUST) {
         int64_t idle_ms = absolute_time_diff_us(_last_activity_time, get_absolute_time()) / 1000;
@@ -363,7 +366,7 @@ void StateMachine::handleBootState() {
     }
 
     // Stage 2: Negotiate startup contract if PDOs available
-    if (_boot_stage == 2 && !_boot_contract_requested) {
+    if (_boot_stage == 2 && !_boot_contract_requested && pdManager.isStartupPrimeSettled()) {
         if (_boot_pdos_found) {
             // Initiate startup contract negotiation based on settings
             if (pdManager.negotiateStartupContract()) {
@@ -425,6 +428,13 @@ void StateMachine::handleBootState() {
         }
     }
 
+    // A climb to an EPR voltage works from the PDO cache: no more probing, just wait for it.
+    if (_boot_stage == 2 && _boot_contract_complete && pdManager.isVoltageInTransition()) {
+        _boot_last_epr_poll_ms = 0;
+        _boot_epr_pdos_found = false;
+        _boot_stage = 3;
+    }
+
     // Stage 2 -> 3: After negotiation, probe EPR and refresh PDOs before Ready
     if (_boot_stage == 2 && _boot_contract_complete) {
         if (!_boot_epr_probed) {
@@ -444,7 +454,9 @@ void StateMachine::handleBootState() {
             _num_pdos = pdManager.getPdoCount();
             pdManager.refreshActiveContract();
 
-            // Check if EPR PDOs have arrived
+            // Check if EPR PDOs have arrived. The deferred contract waits for the next poll,
+            // so that the TPS can finish the capability exchange first.
+            const bool epr_settled = _boot_epr_pdos_found;
             if (!_boot_epr_pdos_found) {
                 for (uint8_t i = 0; i < _num_pdos; i++) {
                     const TPS26750_SourceCapability* pdo = pdManager.pdoAt(i);
@@ -456,7 +468,7 @@ void StateMachine::handleBootState() {
                 }
             }
 
-            if (_boot_epr_pdos_found && _boot_retry_after_epr) {
+            if (epr_settled && _boot_retry_after_epr) {
                 LOG_INFO("Boot: Retrying deferred startup contract after EPR discovery");
                 _boot_retry_after_epr = false;
 
@@ -471,7 +483,7 @@ void StateMachine::handleBootState() {
 
             // EPR found but not in highest-voltage mode: proceed immediately
             // (contract was already explicitly negotiated in stage 2)
-            if (_boot_epr_pdos_found && !is_highest_mode) {
+            if (_boot_epr_pdos_found && !is_highest_mode && !_boot_retry_after_epr) {
                 _boot_last_epr_poll_ms = 0;
                 _boot_epr_pdos_found = false;
                 _boot_stage = 3;
@@ -517,6 +529,7 @@ void StateMachine::handleBootState() {
 
     // Stage 3: Show "Ready!" briefly, then transition to MAIN
     if (_boot_stage >= 3) {
+        pdManager.armStartupRestore();
         if (!pdManager.isRequestedContractSatisfied()) {
             _boot_ready_time = nil_time;
         } else {
@@ -1072,16 +1085,11 @@ void StateMachine::transitionTo(AppState new_state) {
                 Interrupts::checkBtn1Clicked();
                 Interrupts::checkBtn2Clicked();
             }
-            // Auto-output on boot: enable load switch after boot completes
-            if (_previous_state == AppState::BOOT && settings.isAutoOutput()) {
-                if (pdManager.isRequestedContractSatisfied()) {
-                    // Same gate as the button and CLI: refuses if the INA228 is missing.
-                    if (setLoadSwitch(true) == OutputResult::OK) {
-                        LOG_INFO("Auto-output enabled on boot");
-                    }
-                } else {
-                    LOG_WARN("Auto-output suppressed on boot: startup contract unresolved");
-                }
+            // Auto-output on boot: serviceAutoOutput() enables the load switch once the
+            // startup contract is reached, which may be after the boot screen.
+            if (_previous_state == AppState::BOOT) {
+                pdManager.armStartupRestore();
+                _auto_output_pending = settings.isAutoOutput();
             }
             // Note: Startup contract negotiation is now done during BOOT state
             // No need to restore PDO here as it's handled by negotiateStartupContract()
@@ -1256,7 +1264,8 @@ void StateMachine::handleOutputButtons() {
 
     // BTN1: Toggle load switch (shared policy: fault gate, INA latch clear, tuning recheck)
     if (btn1_clicked) {
-        if (setLoadSwitch(!hw.loadSwitch.read()) == OutputResult::NO_POWER_MONITOR) {
+        OutputResult result = setLoadSwitch(!hw.loadSwitch.read());
+        if (result == OutputResult::NO_POWER_MONITOR || result == OutputResult::VOLTAGE_CHANGING) {
             hw.buzzer.playTone(AppConfig::BEEP_ERROR_FREQ, AppConfig::BEEP_ERROR_DURATION / 2);
         }
     }
@@ -1323,6 +1332,7 @@ void StateMachine::setFault(FaultType fault) {
 
     // Disable load switch on any fault
     hw.loadSwitch.off();
+    _auto_output_pending = false;
 
     transitionTo(AppState::FAULT);
     if (fault_type_changed_in_fault) {
@@ -1337,6 +1347,25 @@ void StateMachine::setFault(FaultType fault) {
 // OUTP:BUCK) route through these so fault gating, the INA228 latch clear, the
 // tuning-convergence recheck, and the 17V VBUS interlock stay identical.
 
+void StateMachine::serviceAutoOutput() {
+    if (!_auto_output_pending) {
+        return;
+    }
+    if (!pdManager.isRequestedContractSatisfied() || pdManager.hasStartupRestoreFailed()) {
+        if (!pdManager.isStartupRestoreActive()) {
+            // Drop it now: it must not fire later, when the user picks a voltage.
+            _auto_output_pending = false;
+            LOG_WARN("Auto-output suppressed on boot: startup contract unresolved");
+        }
+        return;
+    }
+    _auto_output_pending = false;
+    // Same gate as the button and CLI: refuses if the INA228 is missing.
+    if (setLoadSwitch(true) == OutputResult::OK) {
+        LOG_INFO("Auto-output enabled on boot");
+    }
+}
+
 OutputResult StateMachine::setLoadSwitch(bool on) {
     if (on) {
         // Never enable output while a fault is latched.
@@ -1350,12 +1379,23 @@ OutputResult StateMachine::setLoadSwitch(bool on) {
             LOG_ERROR("Load switch refused: INA228 power monitor not initialized");
             return OutputResult::NO_POWER_MONITOR;
         }
+        // Never raise the voltage under a load the user connected at a lower one: wait for
+        // the climb to end, and drop a restore that has not started yet.
+        if (pdManager.isVoltageInTransition()) {
+            LOG_WARN("Load switch refused: voltage still changing");
+            return OutputResult::VOLTAGE_CHANGING;
+        }
+        if (pdManager.isStartupRestoreActive()) {
+            pdManager.cancelStartupRestore();
+        }
+        _auto_output_pending = false;
         // Clear the INA228 fault latch before enabling so a stale ALERT does not
         // immediately re-trip the overcurrent ISR.
         hw.powerMonitor.getDiagnoseAlert();
         hw.loadSwitch.on();
         LOG_INFO("Load switch ENABLED");
     } else {
+        _auto_output_pending = false;
         hw.loadSwitch.off();
         LOG_INFO("Load switch DISABLED");
     }
