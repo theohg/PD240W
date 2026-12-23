@@ -224,9 +224,15 @@ void measEnergy(const char* /*arg*/) {
     Cli::respond(buf);
 }
 
+// Charge since boot in mAh. getCharge() returns coulombs and 1 mAh = 3.6 C. The INA228
+// library's getMilliAmpHour() is not used: up to v1.0.1 it reads 1000x too high.
+static double chargeMilliAmpHours() {
+    return hw.powerMonitor.getCharge() / 3.6;
+}
+
 void measCharge(const char* /*arg*/) {
     // Accumulated charge since boot, in mAh (INA228 CHARGE register).
-    double mah = hw.powerMonitor.getMilliAmpHour();
+    double mah = chargeMilliAmpHours();
     if (mah < 0.0) mah = 0.0;
     char buf[16];
     snprintf(buf, sizeof(buf), "%u", (unsigned)mah);
@@ -244,7 +250,7 @@ void measAll(const char* /*arg*/) {
     const SafetyState& s = safety.getState();
     double mwh = hw.powerMonitor.getMilliWattHour();
     if (mwh < 0.0) mwh = 0.0;
-    double mah = hw.powerMonitor.getMilliAmpHour();
+    double mah = chargeMilliAmpHours();
     if (mah < 0.0) mah = 0.0;
     float vbus_v = hw.adc.getVBUS();
 

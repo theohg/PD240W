@@ -977,7 +977,7 @@ void DisplayManager::drawPowerReadings() {
             value = energy_j * (1e3 / 3600.0);
         } else {
             double charge_c = hw.powerMonitor.getCharge();
-            value = charge_c * 1000.0 / 3.6;
+            value = charge_c / 3.6;  // 1 mAh = 3.6 C
         }
         if (value < 0.0) value = 0.0;
 
