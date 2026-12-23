@@ -980,13 +980,24 @@ bool PdManager::requestFixedVoltage(uint32_t voltage_mv, uint32_t current_ma) {
     // EPR entry: climb to an EPR fixed voltage in steps (see nextEprEntryStep)
     if (voltage_mv > AppConfig::EPR_SPR_MAX_MV) {
         refreshActiveContract();
-        const uint32_t from_mv = supplyRange().min_mv;
+        const PdDiagnostics::SupplyRange range = supplyRange();
+        const uint32_t from_mv = range.min_mv;
         int8_t step = nextEprEntryStep(from_mv, isPpsContractPossible(), voltage_mv, _pdo_cache, _pdo_count);
         if (step >= 0) {
             LOG_INFO("EPR entry: reaching Fixed %lumV in steps, first %lumV",
                      voltage_mv, _pdo_cache[step].voltage_mv);
             _epr_entry_target_mv = voltage_mv;
             _epr_entry_current_ma = current_ma;
+            if (range.max_mv > AppConfig::EPR_SPR_MAX_MV &&
+                _pdo_cache[step].voltage_mv <= AppConfig::EPR_SPR_MAX_MV) {
+                // The supply may be entering EPR from an SPR voltage: a step up from SPR could then
+                // be a direct exit from EPR. serviceEprEntry() continues once VBUS is settled.
+                LOG_INFO("EPR entry: %lumV to %lumV possible, waiting first", range.min_mv, range.max_mv);
+                if (_negotiation_state != NegotiationState::REQUESTING) {
+                    _negotiation_state = NegotiationState::SUCCESS;  // No answer to wait for
+                }
+                return true;
+            }
             if (sendEprEntryStep(step)) {
                 return true;
             }
