@@ -504,3 +504,61 @@ TEST_CASE("eprExitStep: a full clean run ends at NONE/DONE", "[pd_diag][epr_fsm]
     CHECK(last.next == EprExitStage::NONE);
     CHECK(last.action == EprExitAction::DONE);
 }
+
+// ============================================================================
+// EPR PDO classification
+// ============================================================================
+TEST_CASE("isEprPdo: PPS and SPR AVS are never EPR", "[pd_diag][epr]") {
+    CHECK_FALSE(isEprPdo(fixedPdo(20000, 5000)));
+    CHECK_FALSE(isEprPdo(ppsPdo(21000, 5000, 5000)));   // above 20 V but still SPR
+    CHECK_FALSE(isEprPdo(avsPdo(20000, 9000, 5000)));   // SPR AVS
+    CHECK(isEprPdo(fixedPdo(28000, 5000)));
+    CHECK(isEprPdo(fixedPdo(48000, 5000)));
+    CHECK(isEprPdo(avsPdo(28000, 15000, 5000)));
+}
+
+TEST_CASE("hasEprPdos: a 21 V PPS charger is not EPR", "[pd_diag][epr]") {
+    const TPS26750_SourceCapability spr[] = {
+        fixedPdo(5000, 3000), fixedPdo(20000, 5000), ppsPdo(21000, 5000, 5000)};
+    CHECK_FALSE(hasEprPdos(spr, 3));
+    CHECK_FALSE(hasEprPdos(spr, 0));
+
+    const TPS26750_SourceCapability epr[] = {fixedPdo(5000, 3000), fixedPdo(28000, 5000)};
+    CHECK(hasEprPdos(epr, 2));
+}
+
+// ============================================================================
+// EPR entry stepping
+// ============================================================================
+TEST_CASE("nextEprEntryStep: climbs 5 -> 20 -> 28 -> 48 V", "[pd_diag][epr]") {
+    const TPS26750_SourceCapability pdos[] = {
+        fixedPdo(5000, 3000),  fixedPdo(9000, 3000),  fixedPdo(15000, 3000), fixedPdo(20000, 5000),
+        ppsPdo(21000, 5000, 5000), fixedPdo(28000, 5000), fixedPdo(36000, 5000), fixedPdo(48000, 5000),
+        avsPdo(48000, 15000, 5000)};
+    const uint8_t n = 9;
+
+    CHECK(nextEprEntryStep(5000, false, 48000, pdos, n) == 3);
+    CHECK(nextEprEntryStep(9000, false, 36000, pdos, n) == 3);
+    CHECK(nextEprEntryStep(20000, false, 48000, pdos, n) == 5);
+    CHECK(nextEprEntryStep(19950, false, 48000, pdos, n) == 5);  // within tolerance of 20 V
+    CHECK(nextEprEntryStep(28000, false, 48000, pdos, n) == -1); // in EPR: direct
+    CHECK(nextEprEntryStep(20000, false, 28000, pdos, n) == -1); // lowest EPR is the target
+
+    // A PPS contract above 20 V is still SPR and must go through 20 V fixed.
+    CHECK(nextEprEntryStep(21000, true, 48000, pdos, n) == 3);
+
+    // SPR targets never need a climb.
+    CHECK(nextEprEntryStep(5000, false, 20000, pdos, n) == -1);
+}
+
+TEST_CASE("nextEprEntryStep: falls through when steps are missing", "[pd_diag][epr]") {
+    CHECK(nextEprEntryStep(5000, false, 48000, nullptr, 0) == -1);
+
+    const TPS26750_SourceCapability no_20v[] = {
+        fixedPdo(5000, 3000), fixedPdo(15000, 3000), fixedPdo(28000, 5000), fixedPdo(48000, 5000)};
+    CHECK(nextEprEntryStep(5000, false, 48000, no_20v, 4) == 1);
+    CHECK(nextEprEntryStep(15000, false, 48000, no_20v, 4) == 2);
+
+    const TPS26750_SourceCapability only_48v[] = {fixedPdo(5000, 3000), fixedPdo(48000, 5000)};
+    CHECK(nextEprEntryStep(5000, false, 48000, only_48v, 2) == -1);
+}

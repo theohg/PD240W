@@ -7,6 +7,7 @@
 #include "utils/pd_voltage.h"
 #include "drivers/buzzer/buzzer.h"
 #include "pd_manager.h"
+#include "pd_diagnostics.h"
 #include "settings.h"
 #include "tps_eeprom_workflow.h"
 #include "cc_controller.h"
@@ -433,13 +434,11 @@ void StateMachine::handleBootState() {
             _num_pdos = pdManager.getPdoCount();
             pdManager.refreshActiveContract();
 
-            // Check if EPR/AVS PDOs have arrived. SPR AVS has voltage_mv == 20000 (==
-            // EPR_SPR_MAX_MV) so the strict > comparison excludes it; EPR fixed PDOs
-            // (28/36/48 V) and EPR AVS (max > 20 V) satisfy it.
+            // Check if EPR PDOs have arrived
             if (!_boot_epr_pdos_found) {
                 for (uint8_t i = 0; i < _num_pdos; i++) {
                     const TPS26750_SourceCapability* pdo = pdManager.pdoAt(i);
-                    if (pdo && pdo->voltage_mv > AppConfig::EPR_SPR_MAX_MV) {
+                    if (pdo && PdDiagnostics::isEprPdo(*pdo)) {
                         _boot_epr_pdos_found = true;
                         LOG_INFO("Boot: EPR PDOs found after %lums: %d PDOs", epr_elapsed, _num_pdos);
                         break;

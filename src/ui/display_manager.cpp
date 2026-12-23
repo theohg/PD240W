@@ -689,7 +689,7 @@ void DisplayManager::drawActiveContract() {
             int rev_x = RIGHTMOST_BADGE_X - rev_w - 4;
             bool show_epr =
                 (contract.is_avs && contract.is_epr) ||
-                (contract.valid && contract.voltage_mv > AppConfig::EPR_SPR_MAX_MV);
+                (contract.valid && !contract.is_pps && contract.voltage_mv > AppConfig::EPR_SPR_MAX_MV);
             if (show_epr && !_last_epr_badge_drawn) {
                 const char* epr_text = "EPR";
                 int epr_w = ST7789::getStringWidthAA(epr_text, FONT_SMALL) + 8;

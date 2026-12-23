@@ -88,18 +88,11 @@ uint32_t getSavedTargetVoltageMv(const SavedStartupContractSnapshot& snapshot,
 }
 
 bool snapshotPrefersEprRetry(const SavedStartupContractSnapshot& snapshot) {
+    if (snapshot.type == SavedStartupContractType::PPS) {
+        return false;  // PPS is always SPR, even with a 21 V range
+    }
     return snapshot.requested_voltage_mv > AppConfig::EPR_SPR_MAX_MV ||
            snapshot.range_max_voltage_mv > AppConfig::EPR_SPR_MAX_MV;
-}
-
-bool hasVisibleEprPdos(const TPS26750_SourceCapability* pdos, uint8_t count) {
-    for (uint8_t i = 0; i < count; i++) {
-        if (pdos[i].voltage_mv > AppConfig::EPR_SPR_MAX_MV) {
-            return true;
-        }
-    }
-
-    return false;
 }
 
 bool matchesFixedPdo(const TPS26750_SourceCapability* pdos,
@@ -217,6 +210,9 @@ PdManager::PdManager()
     , _epr_deferred_contract_type(RequestedContractType::NONE)
     , _epr_deferred_pdo_index(-1)
     , _epr_exit_start(nil_time)
+    , _epr_entry_target_mv(0)
+    , _epr_entry_current_ma(0)
+    , _epr_entry_next_step(nil_time)
 {
     _active_contract.voltage_mv = 0;
     _active_contract.current_ma = 0;
@@ -396,6 +392,8 @@ void PdManager::update() {
                 break;  // negotiation still in flight for this step
         }
     }
+
+    serviceEprEntry();
 
     // Deferred PDO discovery: if PD revision is unknown, TPS26750 may have negotiated
     // before RP2040 GPIO interrupts were set up (missed edge at cold boot).
@@ -609,6 +607,9 @@ bool PdManager::refreshChargerIdentity() {
 // ============================================================================
 
 bool PdManager::needsEprExit(uint32_t target_voltage_mv, bool target_is_pps) const {
+    if (_active_contract.is_pps) {
+        return false;  // PPS is SPR even between 20 V and 21 V
+    }
     // Pure decision logic lives in pd_diagnostics.h (host-testable). Qualify the call
     // so it resolves to the free function, not this same-named member.
     return PdDiagnostics::needsEprExit(_active_contract.voltage_mv, target_voltage_mv, target_is_pps);
@@ -761,6 +762,21 @@ bool PdManager::primeStartupContract() {
         return requestFixedVoltage(5000, startup_current_ma);
     }
 
+    if (snapshot.type == SavedStartupContractType::FIXED && saved_target_mv > AppConfig::EPR_SPR_MAX_MV) {
+        // A direct jump from 5 V to an EPR fixed voltage hard-resets some chargers. The
+        // board loses power, reboots and tries again, forever. Only keep an EPR contract
+        // that survived a warm reboot; otherwise wait at 5 V until the PDOs are known and
+        // negotiateStartupContract() can climb in steps.
+        if (refreshActiveContract() && _active_contract.voltage_mv > AppConfig::EPR_SPR_MAX_MV) {
+            LOG_INFO("Startup pre-boot request: already in EPR at %lumV, restoring fixed %lumV",
+                     _active_contract.voltage_mv, saved_target_mv);
+            return requestFixedVoltage(saved_target_mv, startup_current_ma);
+        }
+        LOG_INFO("Startup pre-boot request: clamping to 5V until PDO discovery can restore fixed EPR target %lumV",
+                 saved_target_mv);
+        return requestFixedVoltage(5000, startup_current_ma);
+    }
+
     if (snapshot.type == SavedStartupContractType::FIXED) {
         LOG_INFO("Startup pre-boot request: blindly requesting saved fixed contract %lumV before PDO discovery",
                  saved_target_mv);
@@ -807,6 +823,7 @@ bool PdManager::requestContract(const TPS26750_SourceCapability& pdo) {
 
 bool PdManager::requestFixedVoltage(uint32_t voltage_mv, uint32_t current_ma) {
     LOG_INFO("Requesting Fixed: %lumV @ %lumA", voltage_mv, current_ma);
+    cancelEprEntry();
 
     // EPR safe exit: if currently in EPR and target is SPR, initiate 3-step exit
     if (_epr_exit_state == EprExitState::NONE && needsEprExit(voltage_mv, false)) {
@@ -826,6 +843,78 @@ bool PdManager::requestFixedVoltage(uint32_t voltage_mv, uint32_t current_ma) {
         }
     }
 
+    // EPR entry: climb to an EPR fixed voltage in steps (see nextEprEntryStep)
+    if (voltage_mv > AppConfig::EPR_SPR_MAX_MV) {
+        refreshActiveContract();
+        int8_t step = nextEprEntryStep(_active_contract.voltage_mv, _active_contract.is_pps,
+                                       voltage_mv, _pdo_cache, _pdo_count);
+        if (step >= 0) {
+            LOG_INFO("EPR entry: reaching Fixed %lumV in steps, first %lumV",
+                     voltage_mv, _pdo_cache[step].voltage_mv);
+            _epr_entry_target_mv = voltage_mv;
+            _epr_entry_current_ma = current_ma;
+            if (sendFixedRequest(_pdo_cache[step].voltage_mv, _pdo_cache[step].max_current_ma)) {
+                return true;
+            }
+            cancelEprEntry();
+            return false;
+        }
+    }
+
+    return sendFixedRequest(voltage_mv, current_ma);
+}
+
+void PdManager::cancelEprEntry() {
+    _epr_entry_target_mv = 0;
+    _epr_entry_current_ma = 0;
+    _epr_entry_next_step = nil_time;
+}
+
+void PdManager::serviceEprEntry() {
+    if (_epr_entry_target_mv == 0) {
+        return;
+    }
+
+    if (_negotiation_state == NegotiationState::FAILED ||
+        _negotiation_state == NegotiationState::TIMEOUT) {
+        LOG_ERROR("EPR entry: step to %lumV failed -- staying below target %lumV",
+                  _requested_voltage_mv, _epr_entry_target_mv);
+        cancelEprEntry();
+        return;
+    }
+    if (_negotiation_state != NegotiationState::SUCCESS) {
+        return;  // Step still in flight
+    }
+
+    // Let the source settle before asking for the next voltage.
+    if (is_nil_time(_epr_entry_next_step)) {
+        _epr_entry_next_step = make_timeout_time_ms(EPR_ENTRY_SETTLE_MS);
+        return;
+    }
+    if (absolute_time_diff_us(_epr_entry_next_step, get_absolute_time()) < 0) {
+        return;
+    }
+    _epr_entry_next_step = nil_time;
+
+    refreshActiveContract();
+    int8_t step = nextEprEntryStep(_active_contract.voltage_mv, _active_contract.is_pps,
+                                   _epr_entry_target_mv, _pdo_cache, _pdo_count);
+    if (step >= 0) {
+        LOG_INFO("EPR entry: at %lumV, next %lumV", _active_contract.voltage_mv,
+                 _pdo_cache[step].voltage_mv);
+        sendFixedRequest(_pdo_cache[step].voltage_mv, _pdo_cache[step].max_current_ma);
+        return;
+    }
+
+    LOG_INFO("EPR entry: at %lumV, requesting target %lumV", _active_contract.voltage_mv,
+             _epr_entry_target_mv);
+    uint32_t target_mv = _epr_entry_target_mv;
+    uint32_t target_ma = _epr_entry_current_ma;
+    cancelEprEntry();
+    sendFixedRequest(target_mv, target_ma);
+}
+
+bool PdManager::sendFixedRequest(uint32_t voltage_mv, uint32_t current_ma) {
     // Store pre-request contract for polling fallback
     _pre_request_voltage_mv = _active_contract.voltage_mv;
     _pre_request_current_ma = _active_contract.current_ma;
@@ -854,6 +943,7 @@ bool PdManager::requestFixedVoltage(uint32_t voltage_mv, uint32_t current_ma) {
 
 bool PdManager::requestPpsVoltage(uint32_t voltage_mv, uint32_t current_ma, int8_t pdo_index) {
     LOG_INFO("Requesting PPS: %lumV @ %lumA (PDO index %d)", voltage_mv, current_ma, pdo_index);
+    cancelEprEntry();
 
     // EPR safe exit: if currently in EPR and target is PPS (SPR), initiate 3-step exit
     if (_epr_exit_state == EprExitState::NONE && needsEprExit(voltage_mv, true)) {
@@ -881,6 +971,7 @@ bool PdManager::requestPpsVoltage(uint32_t voltage_mv, uint32_t current_ma, int8
 
 bool PdManager::requestAvsVoltage(uint32_t voltage_mv, uint32_t current_ma, int8_t pdo_index) {
     LOG_INFO("Requesting AVS: %lumV @ %lumA (PDO index %d)", voltage_mv, current_ma, pdo_index);
+    cancelEprEntry();
 
     // Mirror the fixed-request EPR exit guard here as well. A direct EPR->SPR
     // AVS transition can hard-reset the charger, so route it through the staged
@@ -1238,6 +1329,7 @@ void PdManager::handlePdInterrupt() {
         clearRequestedContract();
         _pd_revision[0] = '\0';
         clearChargerIdentity();
+        cancelEprEntry();
         _active_contract.valid = false;
         _active_contract.is_pps = false;
         _active_contract.is_avs = false;
@@ -1275,6 +1367,7 @@ void PdManager::handlePdInterrupt() {
         clearRequestedContract();
         _pd_revision[0] = '\0';
         clearChargerIdentity();
+        cancelEprEntry();
         _epr_exit_state = EprExitState::NONE;
 
         // Clear the interrupt
@@ -1318,12 +1411,21 @@ bool PdManager::isRequestedContractReached() const {
     }
 }
 
+bool PdManager::isEprTransitionActive() const {
+    return _epr_entry_target_mv != 0 || _epr_exit_state != EprExitState::NONE;
+}
+
 bool PdManager::hasPendingRequestedContract() const {
-    return _requested_contract_type != RequestedContractType::NONE &&
-           !isRequestedContractReached();
+    // Reaching an intermediate EPR entry/exit step is not reaching the target.
+    return isEprTransitionActive() ||
+           (_requested_contract_type != RequestedContractType::NONE &&
+            !isRequestedContractReached());
 }
 
 bool PdManager::isRequestedContractSatisfied() const {
+    if (isEprTransitionActive()) {
+        return false;
+    }
     return _requested_contract_type == RequestedContractType::NONE ||
            isRequestedContractReached();
 }
@@ -1368,7 +1470,15 @@ bool PdManager::waitForPdos(uint32_t timeout_ms) {
 
     uint32_t elapsed_ms = absolute_time_diff_us(_wait_pdos_start, get_absolute_time()) / 1000;
 
-    // Check if PDOs are already available
+    // Check if PDOs are already available. The interrupt handler usually caches them
+    // before the boot sequence starts asking.
+    if (hasPdos()) {
+        refreshActiveContract();
+        LOG_INFO("Initial PDO discovery: %d PDOs already cached", _pdo_count);
+        _wait_pdos_start = nil_time;
+        return true;
+    }
+
     if (!_pdos_valid) {
         _pdo_count = hw.pdController.getSourceCapabilities(_pdo_cache, AppConfig::MAX_PDO_COUNT);
         _pdos_valid = (_pdo_count > 0);
@@ -1463,7 +1573,7 @@ bool PdManager::negotiateStartupContract(bool allow_epr_wait) {
             }
 
             bool target_prefers_epr_retry = snapshotPrefersEprRetry(snapshot);
-            bool epr_visible = hasVisibleEprPdos(_pdo_cache, _pdo_count);
+            bool epr_visible = hasEprPdos(_pdo_cache, _pdo_count);
 
             if (snapshot.pdo_index_hint >= 0) {
                 if (snapshot.pdo_index_hint >= _pdo_count) {
@@ -1631,20 +1741,8 @@ bool PdManager::negotiateStartupContract(bool allow_epr_wait) {
 }
 
 void PdManager::probeEpr() {
-    bool has_epr = false;
-    for (uint8_t i = 0; i < _pdo_count; i++) {
-        // Only count a PDO as EPR if its voltage (or max voltage for APDOs) exceeds
-        // the SPR ceiling. SPR AVS has voltage_mv == EPR_SPR_MAX_MV (20 V exactly),
-        // so the strict > test correctly excludes it while matching EPR fixed PDOs
-        // (28 V / 36 V / 48 V) and EPR AVS (max > 20 V).
-        if (_pdo_cache[i].voltage_mv > AppConfig::EPR_SPR_MAX_MV) {
-            has_epr = true;
-            break;
-        }
-    }
-    
     // Request EPR capabilities if we haven't received them yet
-    if (!has_epr && _pdo_count > 0) {
+    if (!hasEprPdos(_pdo_cache, _pdo_count) && _pdo_count > 0) {
         LOG_INFO("Probing for EPR capabilities...");
         hw.pdController.sendCommand(TPS26750_CMD_ESRC);
     }

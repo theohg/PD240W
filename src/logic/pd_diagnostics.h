@@ -360,6 +360,66 @@ inline const char* inferPdRevision(const TPS26750_SourceCapability* pdos, uint8_
 // we step down through". The FSM that drives the hardware requests stays in
 // PdManager; only the arithmetic lives here so it is host-testable.
 
+/// @brief True for a PDO only reachable in EPR mode: fixed 28/36/48 V or EPR AVS.
+/// PPS is always SPR, even though its range tops out at 21 V, above the 20 V limit
+/// that separates the other PDO types. SPR AVS stops at exactly 20 V.
+inline bool isEprPdo(const TPS26750_SourceCapability& pdo) {
+    return !pdo.is_pps && pdo.voltage_mv > AppConfig::EPR_SPR_MAX_MV;
+}
+
+/// @brief True when at least one advertised PDO is an EPR PDO.
+inline bool hasEprPdos(const TPS26750_SourceCapability* pdos, uint8_t count) {
+    for (uint8_t i = 0; i < count; i++) {
+        if (isEprPdo(pdos[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// @brief Next intermediate step on the way up to an EPR fixed voltage.
+/// Some chargers answer a direct 5 V -> 36/48 V fixed request with a hard reset, which
+/// drops VBUS and reboots the board. Climbing through the highest SPR fixed PDO and then
+/// the lowest EPR fixed PDO (5 -> 20 -> 28 -> 48 V) is accepted. Call again after each
+/// step settles.
+/// @return Index of the fixed PDO to request first, or -1 to request the target directly
+///         (SPR target, already in EPR, or no intermediate PDO advertised).
+inline int8_t nextEprEntryStep(uint32_t active_voltage_mv, bool active_is_pps, uint32_t target_voltage_mv,
+                               const TPS26750_SourceCapability* pdos, uint8_t count) {
+    constexpr uint32_t REACHED_TOLERANCE_MV = 100;
+
+    if (target_voltage_mv <= AppConfig::EPR_SPR_MAX_MV) {
+        return -1;
+    }
+    if (!active_is_pps && active_voltage_mv > AppConfig::EPR_SPR_MAX_MV) {
+        return -1;  // Already in EPR: EPR-to-EPR steps are accepted directly
+    }
+
+    int8_t top_spr = -1;
+    int8_t bottom_epr = -1;
+    for (uint8_t i = 0; i < count; i++) {
+        if (pdos[i].is_pps || pdos[i].is_avs) {
+            continue;
+        }
+        if (isEprPdo(pdos[i])) {
+            if (bottom_epr < 0 || pdos[i].voltage_mv < pdos[bottom_epr].voltage_mv) {
+                bottom_epr = static_cast<int8_t>(i);
+            }
+        } else if (top_spr < 0 || pdos[i].voltage_mv > pdos[top_spr].voltage_mv) {
+            top_spr = static_cast<int8_t>(i);
+        }
+    }
+
+    if (top_spr >= 0 &&
+        (active_is_pps || active_voltage_mv + REACHED_TOLERANCE_MV < pdos[top_spr].voltage_mv)) {
+        return top_spr;
+    }
+    if (bottom_epr >= 0 && pdos[bottom_epr].voltage_mv < target_voltage_mv) {
+        return bottom_epr;
+    }
+    return -1;
+}
+
 /// @brief True when leaving the active contract for @p target_voltage_mv requires the
 /// EPR safe-exit sequence: currently above the SPR/EPR boundary (>20 V) and the target
 /// is within SPR range (any PPS, or a fixed/AVS target <= 20 V).

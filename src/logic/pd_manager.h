@@ -290,6 +290,20 @@ private:
     static constexpr uint32_t EPR_EXIT_SAFE_MV = 5000;       // Intermediate 5V request voltage [mV]
     static constexpr uint32_t EPR_EXIT_SAFE_CURRENT_MA = 3000; // Intermediate 5V request current [mA]
 
+    // EPR entry: stepped climb to an EPR fixed voltage (0 = no climb in progress).
+    // _requested_* tracks the step in flight; these hold the user's real target.
+    uint32_t _epr_entry_target_mv;
+    uint32_t _epr_entry_current_ma;
+    absolute_time_t _epr_entry_next_step;       // Settling deadline after a reached step
+    static constexpr uint32_t EPR_ENTRY_SETTLE_MS = 200;
+
+    void serviceEprEntry();
+    void cancelEprEntry();
+    bool isEprTransitionActive() const;
+
+    // Send one fixed request to the controller, without EPR entry/exit handling
+    bool sendFixedRequest(uint32_t voltage_mv, uint32_t current_ma);
+
     // EPR exit helpers
     bool findAvsSafeVoltage(uint32_t& avs_voltage_mv, uint32_t& avs_current_ma,
                             int8_t& avs_pdo_index) const;
