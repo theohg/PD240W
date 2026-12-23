@@ -91,6 +91,48 @@ TEST_CASE("A request for a nearby voltage waits, even when the contract is repor
     }
 }
 
+TEST_CASE("A request made while VBUS moves has no known starting voltage", "[voltage_settling]") {
+    // 5 -> 20 V is still ramping when 18 V is requested: 20 V then looks like 18 V
+    Ramp r;
+    r.hold(0, 5000, 300);
+    for (uint32_t mv = 5000; mv < 12000; mv += 500) r.hold(0, mv, 10);
+    r.v.noteRequest(18000);
+    for (uint32_t mv = 12000; mv < 20000; mv += 500) r.hold(0, mv, 10);
+    r.hold(0, 20000, 300);
+    CHECK(r.settledAfter(20000, 18000, 400, 50) >= 900);
+}
+
+TEST_CASE("The same voltage requested again after CC regulation is a new transition", "[voltage_settling]") {
+    Ramp r;
+    r.hold(24000, 24000, 500);
+    r.v.noteRequest(40000);
+    r.hold(24000, 24000, 100);
+    r.hold(40000, 40000, 1500);
+    for (uint32_t mv = 40000; mv > 36900; mv -= 100) r.hold(mv, mv, 50);
+    r.hold(36900, 36900, 500);
+    r.v.noteRequest(40000);
+    r.hold(36900, 36900, 100);
+    CHECK(r.settledAfter(36900, 40000, 400, 100) >= 900);
+}
+
+TEST_CASE("A request made before VBUS follows the last contract has no known starting voltage", "[voltage_settling]") {
+    Ramp r;
+    r.hold(24000, 24000, 500);
+    r.v.noteRequest(40000);
+    r.hold(24000, 24000, 200);
+    r.hold(40000, 24000, 300);  // Contract reported, VBUS still at rest at 24 V
+    r.v.noteRequest(36000);
+    r.hold(40000, 40000, 200);
+    CHECK(r.settledAfter(40000, 36000, 400, 100) >= 900);
+}
+
+TEST_CASE("A 5 V request at 5 V does not wait for a transition", "[voltage_settling]") {
+    Ramp r;
+    r.hold(0, 5000, 500);
+    r.v.noteRequest(5000);
+    CHECK(r.settledAfter(5000, 5000, 0, 10) <= 300);
+}
+
 TEST_CASE("A contract nobody requested is judged by the measured voltage", "[voltage_settling]") {
     Ramp r;
     r.hold(5000, 5000, 500);

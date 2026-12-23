@@ -31,8 +31,12 @@ public:
         if (_request_mv != 0 && distance(requested_mv, _request_mv) * 100 <= _request_mv * SMALL_CHANGE_PERCENT) {
             return;  // Same request again: VBUS may already follow the first one
         }
+        // Only a voltage at rest, with no other change on its way, is a known starting point
+        const bool known = _at_rest && inBand(_contract_mv != 0 ? _contract_mv : DEFAULT_VBUS_MV, _rest_mv) &&
+                           (_request_mv == 0 || _answered);
         _request_mv = requested_mv;
-        _before_request_mv = _rest_mv != 0 ? _rest_mv : DEFAULT_VBUS_MV;
+        _answered = false;
+        _before_request_mv = known ? _rest_mv : 0;
     }
 
     /// @param contract_mv Active contract, 0 when there is none.
@@ -47,6 +51,7 @@ public:
             _steady = false;
             return;
         }
+        trackRequest(contract_mv);
         if (contract_mv != _contract_mv) {
             if (_contract_mv == 0 || distance(contract_mv, _contract_mv) * 100 > _contract_mv * SMALL_CHANGE_PERCENT) {
                 _nearby = startsNearby(contract_mv);
@@ -100,8 +105,22 @@ private:
         if (_anchor_mv == 0 || distance(vbus_mv, _anchor_mv) > allowedSpread(_anchor_mv)) {
             _anchor_mv = vbus_mv;
             _anchor_ms = now_ms;
+            _at_rest = false;
         } else if (now_ms - _anchor_ms >= REST_MS) {
             _rest_mv = _anchor_mv;
+            _at_rest = true;
+        }
+    }
+
+    // A request is over once its contract has been seen and replaced (CC regulation, charger).
+    void trackRequest(uint32_t contract_mv) {
+        if (_request_mv == 0) {
+            return;
+        }
+        if (distance(contract_mv, _request_mv) * 100 <= _request_mv * SMALL_CHANGE_PERCENT) {
+            _answered = true;
+        } else if (_answered) {
+            _request_mv = 0;
         }
     }
 
@@ -112,10 +131,13 @@ private:
     // Could the voltage before this contract pass for the new one? The previous contract is
     // exact, but it can be outdated: then the measured voltage tells where VBUS starts from.
     bool startsNearby(uint32_t contract_mv) const {
-        if (_request_mv != 0 && distance(contract_mv, _request_mv) * 100 <= _request_mv * SMALL_CHANGE_PERCENT) {
+        const uint32_t from_mv = _contract_mv != 0 ? _contract_mv : DEFAULT_VBUS_MV;
+        if (contract_mv == from_mv && (_rest_mv == 0 || inBand(from_mv, _rest_mv))) {
+            return false;  // Nothing moves
+        }
+        if (_request_mv != 0 && _answered && _before_request_mv != 0) {
             return isNearby(contract_mv, _before_request_mv);
         }
-        const uint32_t from_mv = _contract_mv != 0 ? _contract_mv : DEFAULT_VBUS_MV;
         if (_rest_mv != 0 && !inBand(from_mv, _rest_mv)) {
             return isNearby(contract_mv, _rest_mv);
         }
@@ -124,13 +146,15 @@ private:
 
     bool _started = false;
     bool _steady = false;
+    bool _at_rest = false;       // VBUS is at _rest_mv now
     bool _nearby = false;        // The previous voltage was close to the current contract
     uint32_t _contract_mv = 0;   // 0: none
     uint32_t _anchor_mv = 0;
     uint32_t _anchor_ms = 0;
     uint32_t _rest_mv = 0;
     uint32_t _request_mv = 0;         // 0: nothing requested yet
-    uint32_t _before_request_mv = 0;  // VBUS at rest before that request
+    uint32_t _before_request_mv = 0;  // VBUS at rest before that request, 0 when unknown
+    bool _answered = false;           // The requested contract has been seen
     uint32_t _changed_ms = 0;
     uint32_t _steady_ms = 0;
     uint32_t _min_mv = 0;
