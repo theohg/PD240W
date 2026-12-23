@@ -10,8 +10,9 @@
 // supply. Without a trace of the failed attempt the next boot tries again, forever.
 //
 // The trace is an append-only byte log in its own flash sector: one byte when an
-// attempt starts, one once the board has survived it. Programming a byte needs no erase,
-// so it is quick, causes little wear and cannot corrupt the settings when power dies.
+// attempt starts, one once the voltage was really reached, one once the board has survived
+// it. Programming a byte needs no erase, so it is quick, causes little wear and cannot
+// corrupt the settings when power dies.
 // Settings owns the flash access; this header only interprets the bytes.
 // ============================================================================
 
@@ -19,37 +20,46 @@ namespace RestoreGuard {
 
 constexpr uint8_t BLANK = 0xFF;
 constexpr uint8_t ATTEMPT = 0x5A;
+constexpr uint8_t REACHED = 0xC3;
 constexpr uint8_t ENDED = 0xA5;
 
-// Attempts in a row that may die before the restore is skipped. More than one, so that
-// unplugging the charger during or just after the climb does not disable it.
-constexpr uint8_t MAX_UNFINISHED = 3;
+// Power lost before the target was reached is probably the charger refusing it. Lost just
+// after, it is probably the user unplugging: that counts less, but still counts, so that
+// no kind of failure can loop forever. Three refusals or nine quick unplugs in a row block.
+constexpr uint8_t COST_ATTEMPT = 3;
+constexpr uint8_t COST_REACHED = 1;
+constexpr uint8_t COST_LIMIT = 9;
 
 struct State {
-    size_t next;         // Index of the first blank byte (== size when the log is full)
-    uint8_t unfinished;  // Attempts since the last ENDED byte (saturates at 255)
+    size_t next;   // Index of the first blank byte (== size when the log is full)
+    uint8_t cost;  // Cost of the attempts since the last ENDED byte (saturates)
 };
 
 inline State scan(const uint8_t* log, size_t size) {
     State state{0, 0};
+    bool in_attempt = false;
     while (state.next < size && log[state.next] != BLANK) {
-        if (log[state.next] == ATTEMPT) {
-            if (state.unfinished < 255) state.unfinished++;
+        const uint8_t entry = log[state.next];
+        if (entry == ATTEMPT) {
+            if (state.cost <= 255 - COST_ATTEMPT) state.cost += COST_ATTEMPT;
+        } else if (entry == REACHED) {
+            if (in_attempt) state.cost -= COST_ATTEMPT - COST_REACHED;
         } else {
-            state.unfinished = 0;  // ENDED, or foreign data: never block on garbage
+            state.cost = 0;  // ENDED, or foreign data: never block on garbage
         }
+        in_attempt = (entry == ATTEMPT);
         state.next++;
     }
     return state;
 }
 
 inline bool isBlocked(const State& state) {
-    return state.unfinished >= MAX_UNFINISHED;
+    return state.cost >= COST_LIMIT;
 }
 
-// An attempt needs two bytes: ATTEMPT now, ENDED later.
+// An attempt needs three bytes: ATTEMPT now, REACHED and ENDED later.
 inline bool hasRoomForAttempt(const State& state, size_t size) {
-    return state.next + 2 <= size;
+    return state.next + 3 <= size;
 }
 
 }  // namespace RestoreGuard

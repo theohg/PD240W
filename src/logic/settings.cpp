@@ -270,16 +270,23 @@ bool Settings::beginEprRestore() {
     if (RestoreGuard::isBlocked(state)) {
         return false;
     }
-    // Make room for the ENDED byte too: that one may be written with the output on, when
+    // Make room for the bytes that follow too: they may be written with the output on, when
     // an erase would hold off the overcurrent interrupt for too long.
     const bool erase = !RestoreGuard::hasRoomForAttempt(state, FLASH_SECTOR_SIZE);
     appendGuardByte(erase ? 0 : state.next, RestoreGuard::ATTEMPT, erase);
     return true;
 }
 
+void Settings::markEprRestoreReached() {
+    RestoreGuard::State state = RestoreGuard::scan(GUARD_LOG, FLASH_SECTOR_SIZE);
+    if (state.next < FLASH_SECTOR_SIZE) {
+        appendGuardByte(state.next, RestoreGuard::REACHED, false);
+    }
+}
+
 void Settings::endEprRestore() {
     RestoreGuard::State state = RestoreGuard::scan(GUARD_LOG, FLASH_SECTOR_SIZE);
-    if (state.unfinished > 0) {
+    if (state.cost > 0) {
         const bool erase = state.next >= FLASH_SECTOR_SIZE;
         appendGuardByte(erase ? 0 : state.next, RestoreGuard::ENDED, erase);
     }

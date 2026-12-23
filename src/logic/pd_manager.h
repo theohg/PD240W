@@ -328,6 +328,8 @@ private:
     absolute_time_t _restore_reached;
     bool _restore_abandoned;
     absolute_time_t _guard_quiet_since;
+    absolute_time_t _guard_held_since;
+    bool _guard_reached;            // The target was measured on VBUS (or nothing to measure)
     absolute_time_t _tuning_hold_until;
     absolute_time_t _epr_settle_until;
     static constexpr uint32_t EPR_SETTLE_MS = 1000;   // Longest EPR supply transition
@@ -342,6 +344,8 @@ private:
     static constexpr uint32_t RESTORE_EPR_WAIT_MS = 500;
     static constexpr uint32_t RESTORE_EPR_POLL_MS = 100;
     static constexpr uint32_t RESTORE_GUARD_HOLD_MS = 2000;
+    static constexpr uint32_t RESTORE_REACHED_HOLD_MS = 500;
+    static constexpr float RESTORE_REACHED_RATIO = 0.85f;  // 28 V is 78 % of 36 V, the closest step
     static constexpr uint8_t RESTORE_MAX_ATTEMPTS = 3;
     static constexpr uint8_t RESTORE_MAX_EPR_PROBES = 3;
 

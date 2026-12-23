@@ -226,6 +226,8 @@ PdManager::PdManager()
     , _restore_reached(nil_time)
     , _restore_abandoned(false)
     , _guard_quiet_since(nil_time)
+    , _guard_held_since(nil_time)
+    , _guard_reached(false)
     , _tuning_hold_until(nil_time)
     , _epr_settle_until(nil_time)
     , _prime_time(nil_time)
@@ -1799,9 +1801,16 @@ bool PdManager::negotiateStartupContract(bool allow_epr_wait) {
                          pdo.voltage_mv);
                 _restore_blocked = true;
                 _restore_abandoned = true;
+                // Skip one boot only: once this one has survived at the current voltage, the
+                // guard is cleared and the next power-up tries again.
+                _restore_guard_open = true;
+                _guard_reached = true;
+                _guard_quiet_since = nil_time;
                 return false;
             }
             _restore_guard_open = true;
+            _guard_reached = false;
+            _guard_held_since = nil_time;
             _guard_quiet_since = nil_time;
         }
 
@@ -1892,6 +1901,22 @@ void PdManager::serviceRestoreGuard() {
     if (!_restore_guard_open) {
         return;
     }
+    if (!_guard_reached) {
+        // Trust the measured voltage here, not the contract: it is reported before VBUS moves.
+        const uint32_t contract_mv = _active_contract.valid ? _active_contract.voltage_mv : 0;
+        const bool held = contract_mv > AppConfig::EPR_SPR_MAX_MV && !isEprTransitionActive() &&
+                          _negotiation_state != NegotiationState::REQUESTING &&
+                          hw.adc.getVBUS() * 1000.0f >= contract_mv * RESTORE_REACHED_RATIO;
+        if (!held) {
+            _guard_held_since = nil_time;
+        } else if (is_nil_time(_guard_held_since)) {
+            _guard_held_since = get_absolute_time();
+        } else if (absolute_time_diff_us(_guard_held_since, get_absolute_time()) / 1000 >= RESTORE_REACHED_HOLD_MS) {
+            _guard_reached = true;
+            settings.markEprRestoreReached();
+            LOG_INFO("Startup restore: %lumV measured and stable", contract_mv);
+        }
+    }
     // The charger accepts a request before VBUS moves, and a hard reset is reported before
     // VBUS collapses. Only having survived for a while proves that the power was not cut.
     if (isVoltageInTransition()) {
@@ -1905,6 +1930,7 @@ void PdManager::serviceRestoreGuard() {
     if (absolute_time_diff_us(_guard_quiet_since, get_absolute_time()) / 1000 >= RESTORE_GUARD_HOLD_MS) {
         _restore_guard_open = false;
         settings.endEprRestore();
+        LOG_INFO("Startup restore: reboot-loop guard cleared");
     }
 }
 
@@ -2010,7 +2036,7 @@ void PdManager::serviceStartupRestore() {
     LOG_INFO("Startup restore: attempt %u", _restore_attempts);
     logPdRegisters("restore attempt");
     if (!negotiateStartupContract(false) && _restore_blocked) {
-        _restore_active = false;  // Leave the guard as is: it stays blocked until the user picks a voltage
+        _restore_active = false;  // Blocked for this boot
         return;
     }
     _restore_next = make_timeout_time_ms(RESTORE_POLL_MS);
