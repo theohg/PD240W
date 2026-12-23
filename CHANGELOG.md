@@ -1,5 +1,30 @@
 # Changelog
 
+## [2.0.5] - 2026-12-23
+
+### Bug Fixes
+
+- A saved 28/36/48 V fixed contract no longer sends the board into an endless reboot loop with chargers that reject a direct jump from 5 V. The firmware now waits at 5 V for the charger's profiles, then climbs in steps (5 V, 20 V, 28 V, target). Selecting these voltages from the menu or the CLI uses the same steps.
+- Auto-dim and the 20 s menu timeout now work. Before, neither fired until the Flash EEPROM screen had been opened once. Output buttons count as activity too.
+- Accumulated charge (screen and `MEAS:CHARGE?`) no longer reads 1000x too high.
+- Chargers offering PPS up to 21 V are no longer mistaken for EPR chargers, which hid their 28 V and higher profiles.
+- Boot is up to 0.8 s faster when the charger's profiles are already known.
+- Auto-output at boot now refuses to enable the output when the INA228 power monitor is missing, like the button and the CLI.
+- An encoder press is no longer occasionally counted as two clicks.
+- Entering remote mode with a menu open now returns to the main screen, so the RMT badge is visible.
+- Fixed clipped temperature labels, the disconnect fault title, long charger names, and unreadable green text on the highlighted voltage.
+
+### CLI
+
+- Added `SYST:RESET?` (why the board last booted) and `SYST:FAULT:ACK` (clear a fault remotely).
+- `MEAS:ALL?` now also returns `vbus_mv` and `charge_mah`, appended at the end.
+- Log lines no longer contain color codes by default.
+
+### Internal
+
+- The firmware version is defined once, in `src/config/version.h`. UART and USB consoles are CMake options.
+- Release builds use the strict CI flags and check that the tag, version and changelog match.
+
 ## [2.0.4] - 2026-07-07
 
 ### Bug Fixes

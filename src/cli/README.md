@@ -71,7 +71,7 @@ Receiving any serial command puts the device in **REMOTE** mode:
 
 | Command | Arguments | Response | Description |
 |---------|-----------|----------|-------------|
-| `*IDN?` | — | `PD240W,HWA.1,FWv2.0.4` | Device identification |
+| `*IDN?` | — | `PD240W,HWA.1,FWv2.0.5` | Device identification |
 | `SYST:STAT?` | — | `MAIN` / `FAULT:OVERTEMP` / ... | System state |
 | `SYST:UPTIME?` | — | `12345` | Uptime in seconds |
 | `SYST:RESET?` | — | `POWERON` / `REBOOT` / `WATCHDOG` | Why the board last booted: power applied or lost, requested reboot, or main-loop stall |
@@ -159,7 +159,7 @@ Receiving any serial command puts the device in **REMOTE** mode:
 
 ```
 > *IDN?
-PD240W,HWA.1,FWv2.0.0
+PD240W,HWA.1,FWv2.0.5
 > LOG:OFF
 OK
 > SYST:STAT?
@@ -200,7 +200,7 @@ OK
 from pd240w import PD240W
 
 with PD240W("/dev/ttyACM0") as psu:
-    print(psu.identity())           # PD240W,HWA.1,FWv2.0.4
+    print(psu.identity())           # PD240W,HWA.1,FWv2.0.5
     print(psu.list_pdos())          # ['0:5000/3000', '1:9000/3000', ...]
     psu.select_pdo(3)               # Select 20V
     psu.output(True)                # Enable output
