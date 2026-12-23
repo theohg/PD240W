@@ -13,6 +13,7 @@
 #include "cli/cli.h"
 #include "ui/display_manager.h"
 #include "utils/boot_log.h"
+#include "utils/trace.h"
 
 // ============================================================================
 // PD240W Power Supply - Main Application
@@ -128,6 +129,9 @@ int main() {
         settings.update();
 #if PD240W_BOOT_LOG
         BootLog::update();
+#endif
+#if PD240W_TRACE
+        Trace::update();
 #endif
 
         // ---------------------------------------------------------------------

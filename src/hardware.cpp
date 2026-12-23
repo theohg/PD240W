@@ -1,6 +1,7 @@
 #include "hardware.h"
 #include "config/app_config.h"
 #include "utils/boot_log.h"
+#include "utils/trace.h"
 #include "utils/logging.h"
 #include "config/version.h"
 #include "utils/tps_eeprom_loader.h"
@@ -30,6 +31,9 @@ void Hardware::init() {
     stdio_init_all();
 #if PD240W_BOOT_LOG
     BootLog::init();
+#endif
+#if PD240W_TRACE
+    Trace::init();
 #endif
 
     LOG_SEPARATOR();

@@ -108,6 +108,7 @@ set(PD240W_SOURCES
         src/utils/tps_patch_loader.cpp
         src/utils/tps26750_patch.c
         src/utils/boot_log.cpp
+        src/utils/trace.cpp
 
         # Drivers
         src/drivers/buzzer/buzzer.cpp
@@ -183,6 +184,11 @@ option(PD240W_STDIO_USB  "Enable stdio (logs + CLI) over native USB CDC"    OFF)
 # it with SYST:BOOTLOG?. Also enables LOG_DEBUG. Never enable it for a release.
 option(PD240W_BOOT_LOG "Store the boot console output in flash (diagnostics)" OFF)
 
+# Diagnostic builds: stream I2C traffic, VBUS and input edges through the SWD debug probe,
+# with the console, while USB-C is on a charger. See tools/trace_capture.py. Also enables
+# LOG_DEBUG. Never enable it for a release.
+option(PD240W_TRACE "Stream a hardware trace and the console over SWD (diagnostics)" OFF)
+
 pico_enable_stdio_uart(PD240W ${PD240W_STDIO_UART})
 pico_enable_stdio_usb(PD240W ${PD240W_STDIO_USB})
 
@@ -205,8 +211,9 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
   # Debug logging: enabled only for Debug builds. Release / MinSizeRel /
   # RelWithDebInfo compile LOG_DEBUG out (see src/utils/logging.h). Overrides the
   # header's fallback default of 1.
-  DEBUG_BUILD=$<IF:$<OR:$<CONFIG:Debug>,$<BOOL:${PD240W_BOOT_LOG}>>,1,0>
+  DEBUG_BUILD=$<IF:$<OR:$<CONFIG:Debug>,$<BOOL:${PD240W_BOOT_LOG}>,$<BOOL:${PD240W_TRACE}>>,1,0>
   PD240W_BOOT_LOG=$<BOOL:${PD240W_BOOT_LOG}>
+  PD240W_TRACE=$<BOOL:${PD240W_TRACE}>
 )
 
 # Add the standard library to the build
@@ -232,6 +239,17 @@ target_include_directories(PD240W PRIVATE
         src/utils
         src/ui
 )
+
+if(PD240W_TRACE)
+    pico_enable_stdio_rtt(PD240W 1)
+    target_link_libraries(PD240W pico_multicore)
+    # Large enough for the console output of a boot before the computer connects
+    target_compile_definitions(PD240W PRIVATE BUFFER_SIZE_UP=8192 BUFFER_SIZE_DOWN=128)
+    target_link_options(PD240W PRIVATE
+        -Wl,--wrap=i2c_write_blocking_until
+        -Wl,--wrap=i2c_read_blocking_until
+        -Wl,--wrap=i2c_write_blocking)
+endif()
 
 pico_add_extra_outputs(PD240W)
 
