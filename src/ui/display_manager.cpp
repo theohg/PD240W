@@ -18,6 +18,23 @@
 // Global instance
 DisplayManager displayManager;
 
+// Number of leading characters of text that fit in max_width pixels, breaking at the
+// last space when the text is too long.
+static size_t fitTextLength(const char* text, int max_width, const AAFont* font) {
+    int width = 0;
+    size_t last_space = 0;
+    size_t i = 0;
+    for (; text[i] != '\0'; i++) {
+        const char ch[2] = {text[i], '\0'};
+        width += ST7789::getStringWidthAA(ch, font);
+        if (width > max_width) {
+            return (last_space > 0) ? last_space : i;
+        }
+        if (text[i] == ' ') last_space = i;
+    }
+    return i;
+}
+
 // Screen dimensions (derived from AppConfig — single source of truth)
 static constexpr int SCREEN_WIDTH = AppConfig::LCD_WIDTH;
 static constexpr int SCREEN_HEIGHT = AppConfig::LCD_HEIGHT;
@@ -1078,19 +1095,21 @@ void DisplayManager::drawTemperature() {
 
     // Fixed layout positions (avoids shifting when values change width)
     const int NTC_LABEL_X = MARGIN;
-    const int NTC_VALUE_X = MARGIN + 32;
-    const int NTC_UNIT_X = NTC_VALUE_X + 42;  // Fixed position for "C"
+    const int LABEL_WIDTH = 36;   // "NTC:" is 34 px wide
+    const int VALUE_WIDTH = 40;   // "100.0" is 37 px wide
+    const int DEGREE_WIDTH = 9;   // Text is drawn opaque: "C" must start after the "o" cell
+    const int NTC_VALUE_X = NTC_LABEL_X + LABEL_WIDTH;
+    const int NTC_UNIT_X = NTC_VALUE_X + VALUE_WIDTH;
     const int INA_LABEL_X = 125;
-    const int INA_VALUE_X = INA_LABEL_X + 32;
-    const int INA_UNIT_X = INA_VALUE_X + 42;  // Fixed position for "C"
-    const int VALUE_WIDTH = 48;  // Width for numeric value (wide enough to clear AA text artifacts)
+    const int INA_VALUE_X = INA_LABEL_X + LABEL_WIDTH;
+    const int INA_UNIT_X = INA_VALUE_X + VALUE_WIDTH;
 
     // --- NTC temperature ---
     if (_needs_full_redraw) {
         hw.display.drawStringAA(NTC_LABEL_X, y, "NTC:", UIColors::TEXT_SECONDARY, UIColors::BACKGROUND, FONT_SMALL);
         // Draw degree symbol as small 'o' + 'C' (no extended ASCII in font)
         hw.display.drawStringAA(NTC_UNIT_X, y - 3, "o", UIColors::TEXT_SECONDARY, UIColors::BACKGROUND, FONT_SMALL);
-        hw.display.drawStringAA(NTC_UNIT_X + 6, y, "C", UIColors::TEXT_SECONDARY, UIColors::BACKGROUND, FONT_SMALL);
+        hw.display.drawStringAA(NTC_UNIT_X + DEGREE_WIDTH, y, "C", UIColors::TEXT_SECONDARY, UIColors::BACKGROUND, FONT_SMALL);
     }
     if (ntc_changed) {
         if (blink_hide) {
@@ -1111,7 +1130,7 @@ void DisplayManager::drawTemperature() {
         hw.display.drawStringAA(INA_LABEL_X, y, "INA:", UIColors::TEXT_SECONDARY, UIColors::BACKGROUND, FONT_SMALL);
         // Draw degree symbol as small 'o' + 'C' (no extended ASCII in font)
         hw.display.drawStringAA(INA_UNIT_X, y - 3, "o", UIColors::TEXT_SECONDARY, UIColors::BACKGROUND, FONT_SMALL);
-        hw.display.drawStringAA(INA_UNIT_X + 6, y, "C", UIColors::TEXT_SECONDARY, UIColors::BACKGROUND, FONT_SMALL);
+        hw.display.drawStringAA(INA_UNIT_X + DEGREE_WIDTH, y, "C", UIColors::TEXT_SECONDARY, UIColors::BACKGROUND, FONT_SMALL);
     }
     if (ina_changed) {
         if (blink_hide) {
@@ -1316,10 +1335,10 @@ void DisplayManager::drawPdoList() {
 
                 uint16_t bg = selected ? UIColors::HIGHLIGHT_BG : UIColors::BACKGROUND;
                 uint16_t fg;
-                if (is_active) {
+                if (selected) {
+                    fg = UIColors::HIGHLIGHT_FG;  // Green is unreadable on the highlight; "*" marks active
+                } else if (is_active) {
                     fg = UIColors::ACCENT;  // Green for active contract
-                } else if (selected) {
-                    fg = UIColors::HIGHLIGHT_FG;  // Yellow for cursor
                 } else {
                     fg = UIColors::TEXT_PRIMARY;  // White for normal
                 }
@@ -2175,8 +2194,15 @@ void DisplayManager::drawAboutChargerScreen() {
 
     char buf[64];
     if (diag.charger_identity_valid) {
-        snprintf(buf, sizeof(buf), "%s", diag.charger_name);
-        drawInfoRow("Brand:", buf, UIColors::ACCENT);
+        // Names can be 31 characters long: continue on a second row when needed.
+        const char* rest = diag.charger_name;
+        for (int row = 0; row < 2 && *rest != '\0'; row++) {
+            size_t len = fitTextLength(rest, SCREEN_WIDTH - VALUE_X, FONT_SMALL);
+            snprintf(buf, sizeof(buf), "%.*s", static_cast<int>(len), rest);
+            drawInfoRow(row == 0 ? "Brand:" : "", buf, UIColors::ACCENT);
+            rest += len;
+            while (*rest == ' ') rest++;
+        }
         snprintf(buf, sizeof(buf), "0x%04X", diag.charger_product_id);
         drawInfoRow("PID:", buf);
     } else if (strcmp(diag.pd_revision, "PD2.0") == 0) {
@@ -2237,7 +2263,7 @@ void DisplayManager::drawFaultDetails() {
             break;
 
         case FaultType::PD_DISCONNECT:
-            fault_name = "USB-PD DISCONNECTED";
+            fault_name = "PD DISCONNECTED";
             snprintf(detail1, sizeof(detail1), "VBUS: %.1fV", safety.getState().vbus_voltage_v);
             break;
 
