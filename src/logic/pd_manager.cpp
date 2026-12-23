@@ -663,12 +663,13 @@ bool PdManager::refreshChargerIdentity() {
 // ============================================================================
 
 bool PdManager::needsEprExit(uint32_t target_voltage_mv, bool target_is_pps) const {
-    if (_active_contract.is_pps) {
+    const uint32_t max_mv = supplyRange().max_mv;
+    if (_active_contract.is_pps && max_mv <= _active_contract.voltage_mv) {
         return false;  // PPS is SPR even between 20 V and 21 V
     }
     // Pure decision logic lives in pd_diagnostics.h (host-testable). Qualify the call
     // so it resolves to the free function, not this same-named member.
-    return PdDiagnostics::needsEprExit(_active_contract.voltage_mv, target_voltage_mv, target_is_pps);
+    return PdDiagnostics::needsEprExit(max_mv, target_voltage_mv, target_is_pps);
 }
 
 bool PdManager::isSafeEprExitPossible() const {
@@ -979,22 +980,22 @@ bool PdManager::requestFixedVoltage(uint32_t voltage_mv, uint32_t current_ma) {
     // EPR entry: climb to an EPR fixed voltage in steps (see nextEprEntryStep)
     if (voltage_mv > AppConfig::EPR_SPR_MAX_MV) {
         refreshActiveContract();
-        int8_t step = nextEprEntryStep(_active_contract.voltage_mv, _active_contract.is_pps,
-                                       voltage_mv, _pdo_cache, _pdo_count);
+        const uint32_t from_mv = supplyRange().min_mv;
+        int8_t step = nextEprEntryStep(from_mv, isPpsContractPossible(), voltage_mv, _pdo_cache, _pdo_count);
         if (step >= 0) {
             LOG_INFO("EPR entry: reaching Fixed %lumV in steps, first %lumV",
                      voltage_mv, _pdo_cache[step].voltage_mv);
             _epr_entry_target_mv = voltage_mv;
             _epr_entry_current_ma = current_ma;
-            if (sendFixedRequest(_pdo_cache[step].voltage_mv, _pdo_cache[step].max_current_ma)) {
+            if (sendEprEntryStep(step)) {
                 return true;
             }
             cancelEprEntry();
             return false;
         }
-        if (_active_contract.voltage_mv < EPR_DIRECT_MIN_MV) {
+        if (from_mv < EPR_DIRECT_MIN_MV) {
             // No intermediate step is known: a direct jump makes chargers cut the power.
-            LOG_ERROR("Fixed %lumV refused: no way to climb from %lumV", voltage_mv, _active_contract.voltage_mv);
+            LOG_ERROR("Fixed %lumV refused: no way to climb from %lumV", voltage_mv, from_mv);
             _negotiation_state = NegotiationState::FAILED;
             return false;
         }
@@ -1007,6 +1008,33 @@ void PdManager::cancelEprEntry() {
     _epr_entry_target_mv = 0;
     _epr_entry_current_ma = 0;
     _epr_entry_next_step = nil_time;
+    _epr_entry_unproven = false;
+    _epr_entry_repeats = 0;
+}
+
+PdDiagnostics::SupplyRange PdManager::supplyRange() const {
+    const bool pending = _negotiation_state == NegotiationState::REQUESTING;
+    PdDiagnostics::SupplyRange range = PdDiagnostics::supplyRange(
+        _active_contract.voltage_mv, pending ? _requested_voltage_mv : 0,
+        static_cast<uint32_t>(hw.adc.getVBUS() * 1000.0f));
+    if (pending && _requested_contract_type == RequestedContractType::PPS &&
+        range.max_mv == _requested_voltage_mv) {
+        range.max_mv = _active_contract.voltage_mv;  // PPS never enters EPR
+    }
+    return range;
+}
+
+bool PdManager::isPpsContractPossible() const {
+    return _active_contract.is_pps || (_negotiation_state == NegotiationState::REQUESTING &&
+                                       _requested_contract_type == RequestedContractType::PPS);
+}
+
+bool PdManager::sendEprEntryStep(int8_t pdo_index) {
+    const uint32_t step_mv = _pdo_cache[pdo_index].voltage_mv;
+    // A contract that is outdated can already read the step voltage: it then proves nothing.
+    _epr_entry_unproven = supplyRange().min_mv < step_mv &&
+                          withinTolerance(_active_contract.voltage_mv, step_mv, FIXED_MATCH_TOLERANCE_MV);
+    return sendFixedRequest(step_mv, _pdo_cache[pdo_index].max_current_ma);
 }
 
 void PdManager::serviceEprEntry() {
@@ -1031,7 +1059,7 @@ void PdManager::serviceEprEntry() {
         _epr_entry_next_step = make_timeout_time_ms(EPR_SETTLE_MS);
         return;
     }
-    if (!isVbusSettled(EPR_STEP_STABLE_MS) &&
+    if ((_epr_entry_unproven || !isVbusSettled(EPR_STEP_STABLE_MS)) &&
         absolute_time_diff_us(_epr_entry_next_step, get_absolute_time()) < 0) {
         return;
     }
@@ -1047,12 +1075,19 @@ void PdManager::serviceEprEntry() {
         cancelEprEntry();
         return;
     }
-    int8_t step = nextEprEntryStep(_active_contract.voltage_mv, _active_contract.is_pps,
-                                   _epr_entry_target_mv, _pdo_cache, _pdo_count);
+    const uint32_t from_mv = supplyRange().min_mv;
+    int8_t step = nextEprEntryStep(from_mv, _active_contract.is_pps, _epr_entry_target_mv, _pdo_cache, _pdo_count);
+    const bool repeated = step >= 0 && _pdo_cache[step].voltage_mv == _requested_voltage_mv;
+    if ((step < 0 && from_mv < EPR_DIRECT_MIN_MV) || (repeated && ++_epr_entry_repeats > EPR_ENTRY_MAX_REPEATS)) {
+        LOG_ERROR("EPR entry: VBUS stays at %lumV -- target %lumV abandoned", from_mv, _epr_entry_target_mv);
+        _requested_voltage_mv = _epr_entry_target_mv;  // Not reached
+        _negotiation_state = NegotiationState::FAILED;
+        cancelEprEntry();
+        return;
+    }
     if (step >= 0) {
-        LOG_INFO("EPR entry: at %lumV, next %lumV", _active_contract.voltage_mv,
-                 _pdo_cache[step].voltage_mv);
-        sendFixedRequest(_pdo_cache[step].voltage_mv, _pdo_cache[step].max_current_ma);
+        LOG_INFO("EPR entry: at %lumV, next %lumV", from_mv, _pdo_cache[step].voltage_mv);
+        sendEprEntryStep(step);
         return;
     }
 

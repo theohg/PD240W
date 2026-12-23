@@ -391,6 +391,33 @@ inline bool hasEprPdos(const TPS26750_SourceCapability* pdos, uint8_t count) {
     return false;
 }
 
+/// Voltages the supply may really be at. The active contract alone is not enough: some chargers
+/// report a contract hundreds of ms after VBUS has moved, and a request may be on its way.
+struct SupplyRange {
+    uint32_t min_mv;
+    uint32_t max_mv;
+};
+
+/// @param pending_mv Requested voltage not confirmed yet, 0 when there is none.
+/// @param vbus_mv Measured VBUS (ADC, up to 7 % off).
+inline SupplyRange supplyRange(uint32_t contract_mv, uint32_t pending_mv, uint32_t vbus_mv) {
+    constexpr uint32_t VBUS_BELOW_PERCENT = 80;       // Clearly under the contract
+    constexpr uint32_t VBUS_SURELY_EPR_MV = 24000;    // Above 21 V PPS with the ADC error
+
+    SupplyRange range = {contract_mv, contract_mv};
+    if (pending_mv != 0) {
+        range.min_mv = pending_mv < range.min_mv ? pending_mv : range.min_mv;
+        range.max_mv = pending_mv > range.max_mv ? pending_mv : range.max_mv;
+    }
+    if (vbus_mv * 100 < range.min_mv * VBUS_BELOW_PERCENT) {
+        range.min_mv = vbus_mv;
+    }
+    if (vbus_mv >= VBUS_SURELY_EPR_MV && vbus_mv > range.max_mv) {
+        range.max_mv = vbus_mv;
+    }
+    return range;
+}
+
 /// @brief Next intermediate step on the way up to an EPR fixed voltage.
 /// Some chargers answer a direct 5 V -> 36/48 V fixed request with a hard reset, which
 /// drops VBUS and reboots the board. Climbing through the highest SPR fixed PDO and then

@@ -322,6 +322,8 @@ private:
     uint32_t _epr_entry_target_mv;
     uint32_t _epr_entry_current_ma;
     absolute_time_t _epr_entry_next_step;       // Settling deadline after a reached step
+    bool _epr_entry_unproven = false;           // The contract already read the step voltage before the request
+    uint8_t _epr_entry_repeats = 0;             // Steps sent again because VBUS did not follow
     static constexpr uint32_t EPR_ENTRY_SETTLE_MS = 200;
 
     // Background startup restore (LAST_USED mode, see armStartupRestore)
@@ -355,6 +357,7 @@ private:
     static constexpr uint32_t VBUS_TARGET_STABLE_MS = 250;
     static constexpr uint32_t VBUS_MAX_WAIT_MS = 2000;   // When VBUS never matches the contract
     static constexpr float UNANSWERED_MAX_VBUS_MV = 6000.0f;     // Above, a charger followed a request
+    static constexpr uint8_t EPR_ENTRY_MAX_REPEATS = 3;
     static constexpr uint32_t EPR_DIRECT_MIN_MV = 14000;    // Below, never request an EPR voltage directly
     static constexpr uint32_t CONTRACT_POLL_MS = 25;
     static constexpr uint32_t EPR_SETTLE_MS = 1000;   // Longest EPR supply transition
@@ -397,6 +400,9 @@ private:
 
     void serviceEprEntry();
     void cancelEprEntry();
+    PdDiagnostics::SupplyRange supplyRange() const;
+    bool isPpsContractPossible() const;
+    bool sendEprEntryStep(int8_t pdo_index);
     bool isEprTransitionActive() const;
 
     // Send one fixed request to the controller, without EPR entry/exit handling

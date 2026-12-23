@@ -551,6 +551,27 @@ TEST_CASE("nextEprEntryStep: climbs 5 -> 20 -> 28 -> 48 V", "[pd_diag][epr]") {
     CHECK(nextEprEntryStep(5000, false, 20000, pdos, n) == -1);
 }
 
+TEST_CASE("supplyRange: an outdated contract is not trusted alone", "[pd_diag][epr]") {
+    // Contract up to date, ADC error up to 7 %
+    for (uint32_t mv : {5000u, 20000u, 28000u, 48000u}) {
+        for (uint32_t percent : {93u, 100u, 107u}) {
+            const SupplyRange r = supplyRange(mv, 0, mv * percent / 100);
+            CHECK(r.min_mv == mv);
+            CHECK(needsEprExit(r.max_mv, 5000, false) == (mv > 20000));
+        }
+    }
+    CHECK(supplyRange(21000, 0, 22500).max_mv == 21000);  // PPS read 7 % too high
+
+    // 20 -> 5 V: requested, then done but still reported as 20 V
+    CHECK(supplyRange(20000, 5000, 20000).min_mv == 5000);
+    CHECK(supplyRange(20000, 0, 5300).min_mv == 5300);
+
+    // 20 -> 28 V: requested, then done but still reported as 20 V
+    CHECK(supplyRange(20000, 28000, 20000).max_mv == 28000);
+    CHECK(supplyRange(20000, 0, 26100).max_mv == 26100);
+    CHECK(supplyRange(20000, 28000, 20000).min_mv == 20000);
+}
+
 TEST_CASE("nextEprEntryStep: falls through when steps are missing", "[pd_diag][epr]") {
     CHECK(nextEprEntryStep(5000, false, 48000, nullptr, 0) == -1);
 
