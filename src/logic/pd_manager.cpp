@@ -224,6 +224,8 @@ PdManager::PdManager()
     , _restore_attempts(0)
     , _restore_epr_probes(0)
     , _restore_list_size(0)
+    , _restore_request_pdos(0)
+    , _default_pinned(false)
     , _restore_start(nil_time)
     , _restore_next(nil_time)
     , _restore_reached(nil_time)
@@ -363,10 +365,12 @@ void PdManager::update() {
         switch (step.action) {
             case PdDiagnostics::EprExitAction::ABORT_TIMEOUT:
                 LOG_ERROR("EPR exit sequence timed out after %lums -- aborting", epr_elapsed);
+                serviceEprExitRetarget();
                 break;
 
             case PdDiagnostics::EprExitAction::ABORT_FAILED:
                 LOG_ERROR("EPR exit step failed (state=%d) -- aborting", (int)_negotiation_state);
+                serviceEprExitRetarget();
                 break;
 
             // Step 1 complete: AVS step-down succeeded -> request 5V Fixed to cleanly exit EPR
@@ -411,6 +415,7 @@ void PdManager::update() {
                          type_str,
                          _epr_deferred_voltage_mv, _epr_deferred_current_ma);
                 // Fire the user's actual request (EPR exit state prevents re-interception)
+                _epr_exit_retarget = false;
                 requestDeferredTarget();
                 break;
             }
@@ -420,10 +425,7 @@ void PdManager::update() {
                 refreshActiveContract();
                 LOG_INFO("EPR step 3/3 complete: safely transitioned to %lumV @ %lumA",
                          _active_contract.voltage_mv, _active_contract.current_ma);
-                if (_epr_exit_retarget) {
-                    _epr_exit_retarget = false;
-                    requestDeferredTarget();
-                }
+                serviceEprExitRetarget();
                 break;
 
             case PdDiagnostics::EprExitAction::NONE:
@@ -915,7 +917,7 @@ bool PdManager::deferToEprExit(RequestedContractType type, uint32_t voltage_mv, 
     _epr_deferred_voltage_mv = voltage_mv;
     _epr_deferred_current_ma = current_ma;
     _epr_deferred_pdo_index = pdo_index;
-    _epr_exit_retarget = _epr_exit_state == EprExitState::REQUESTING_TARGET;
+    _epr_exit_retarget = true;
     return true;
 }
 
@@ -927,6 +929,14 @@ bool PdManager::startEprExit(uint32_t avs_mv, uint32_t avs_ma, int8_t avs_index)
     const bool sent = requestAvsVoltage(avs_mv, avs_ma, avs_index);
     _epr_exit_requesting = false;
     return sent;
+}
+
+void PdManager::serviceEprExitRetarget() {
+    // Also after a failed step: the user was told that this choice is accepted.
+    if (_epr_exit_retarget) {
+        _epr_exit_retarget = false;
+        requestDeferredTarget();
+    }
 }
 
 void PdManager::requestDeferredTarget() {
@@ -1908,6 +1918,7 @@ bool PdManager::negotiateStartupContract(bool allow_epr_wait) {
         }
         _startup_requesting = false;
         _restore_requested = requested;
+        _restore_request_pdos = _pdo_count;
         _restore_saw_epr = hasEprPdos(_pdo_cache, _pdo_count);
         return requested;
     }
@@ -2046,25 +2057,37 @@ bool PdManager::isReadyForAutoOutput() const {
          absolute_time_diff_us(_guard_held_since, now) / 1000 < RESTORE_OUTPUT_HOLD_MS)) {
         return false;  // The charger may still cut the power: not with a load connected
     }
-    if (_requested_contract_type == RequestedContractType::NONE && !is_nil_time(_restore_start)) {
-        // Nothing was requested: the TPS picks a voltage on its own, possibly later.
-        const uint32_t since_boot_ms = absolute_time_diff_us(_restore_start, now) / 1000;
-        const bool has_contract = _active_contract.valid && _active_contract.voltage_mv > 0;
-        return since_boot_ms >= (has_contract ? HIGHEST_OUTPUT_HOLD_MS : RESTORE_NO_PDO_TIMEOUT_MS);
+    if (isVoltageLeftToTps() && !is_nil_time(_restore_start)) {
+        // Some chargers answer late, or offer 5 V alone first: more may still come.
+        if (isAtDefaultVoltage()) {
+            return absolute_time_diff_us(_restore_start, now) / 1000 >= RESTORE_NO_PDO_TIMEOUT_MS;
+        }
+        return _vbus_settling.msAtContract(to_ms_since_boot(now), _active_contract.voltage_mv) >= HIGHEST_OUTPUT_HOLD_MS;
     }
     return true;
 }
 
+bool PdManager::isVoltageLeftToTps() const {
+    return _requested_contract_type == RequestedContractType::NONE &&
+           settings.getStartupNegotiationMode() == StartupContractMode::HIGHEST_VOLTAGE;
+}
+
+bool PdManager::isAtDefaultVoltage() const {
+    return !_active_contract.valid || _active_contract.voltage_mv <= UNANSWERED_MAX_VBUS_MV;
+}
+
 void PdManager::pinDefaultVoltage() {
     refreshActiveContract();
-    if (_requested_contract_type != RequestedContractType::NONE ||
-        (_active_contract.valid && _active_contract.voltage_mv > 0) ||
+    if (!isVoltageLeftToTps() || _default_pinned || !isAtDefaultVoltage() ||
         hw.adc.getVBUS() * 1000.0f > UNANSWERED_MAX_VBUS_MV) {
         return;
     }
-    // No charger has answered yet. Without this the TPS would raise VBUS under the load as
-    // soon as one does.
-    sendFixedRequest(5000, AppConfig::STARTUP_REQUEST_MIN_MA);
+    // Without this the TPS would raise VBUS under the load as soon as the charger offers more.
+    uint32_t current_ma = AppConfig::STARTUP_REQUEST_MIN_MA;
+    if (_active_contract.valid && _active_contract.current_ma > current_ma) {
+        current_ma = _active_contract.current_ma;
+    }
+    _default_pinned = sendFixedRequest(5000, current_ma);
     clearRequestedContract();
     _negotiation_state = NegotiationState::IDLE;
 }
@@ -2087,7 +2110,7 @@ void PdManager::notePreRequestContract() {
 bool PdManager::withdrawUnansweredRestore() {
     if (!_restore_active) {
         pinDefaultVoltage();
-        return true;
+        return !isVoltageLeftToTps() || isVbusAtContract();
     }
     // The charger may have sent its PDOs since the last poll: then the restore goes on.
     invalidatePdoCache();
@@ -2165,7 +2188,12 @@ void PdManager::serviceStartupRestore() {
     const bool has_epr = hasEprPdos(_pdo_cache, _pdo_count);
     const bool may_find_epr = wants_epr && !has_epr && _restore_epr_probes < RESTORE_MAX_EPR_PROBES;
     // EPR PDOs that showed up after a fallback request deserve a new attempt.
-    const bool better_target = wants_epr && has_epr && !_restore_saw_epr;
+    // So does a list that grew after a request for something else than the saved voltage.
+    const bool list_grew = _restore_requested && _pdo_count > _restore_request_pdos &&
+                           !withinTolerance(_active_contract.voltage_mv,
+                                            getSavedTargetVoltageMv(getSavedStartupContractSnapshot(), _pdo_cache, _pdo_count),
+                                            RESTORE_TARGET_TOLERANCE_MV);
+    const bool better_target = (wants_epr && has_epr && !_restore_saw_epr) || list_grew;
 
     if (found && _restore_requested && isRequestedContractReached() && !may_find_epr && !better_target) {
         // The contract is reported when the charger accepts it: let VBUS arrive.
@@ -2222,6 +2250,9 @@ void PdManager::serviceStartupRestore() {
         return;
     }
 
+    if (list_grew) {
+        _restore_attempts = 0;
+    }
     _restore_attempts++;
     LOG_INFO("Startup restore: attempt %u", _restore_attempts);
     logPdRegisters("restore attempt");

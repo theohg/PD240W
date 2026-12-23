@@ -312,7 +312,7 @@ private:
     int8_t _epr_deferred_pdo_index;             // PDO cache index of user's target (-1 = fallback search)
     absolute_time_t _epr_exit_start;            // Timeout tracking for full sequence
     bool _epr_exit_requesting;                  // request*() is called by the sequence, not by the user
-    bool _epr_exit_retarget;                    // The user chose another target during the last step
+    bool _epr_exit_retarget;                    // The user chose another target, not requested yet
     static constexpr uint32_t EPR_EXIT_TIMEOUT_MS = 5000;   // Total timeout for 3-step sequence
     static constexpr uint32_t EPR_EXIT_SAFE_MV = 5000;       // Intermediate 5V request voltage [mV]
     static constexpr uint32_t EPR_EXIT_SAFE_CURRENT_MA = 3000; // Intermediate 5V request current [mA]
@@ -334,6 +334,8 @@ private:
     uint8_t _restore_attempts;
     uint8_t _restore_epr_probes;
     uint8_t _restore_list_size;     // PDOs at the previous poll
+    uint8_t _restore_request_pdos;  // PDOs when the last startup request was sent
+    bool _default_pinned;           // Highest-voltage mode: 5 V was requested for the output
     absolute_time_t _restore_start;
     absolute_time_t _restore_next;
     absolute_time_t _restore_reached;
@@ -370,7 +372,7 @@ private:
     static constexpr uint32_t RESTORE_GUARD_HOLD_MS = 3500;
     static constexpr uint32_t RESTORE_REACHED_HOLD_MS = 500;
     static constexpr uint32_t RESTORE_OUTPUT_HOLD_MS = 1500;     // Auto-output after a guarded restore
-    static constexpr uint32_t HIGHEST_OUTPUT_HOLD_MS = 1500;     // Auto-output after boot, highest-voltage mode
+    static constexpr uint32_t HIGHEST_OUTPUT_HOLD_MS = 1500;     // Auto-output at a voltage the TPS chose
     static constexpr float RESTORE_REACHED_RATIO = 0.85f;  // 28 V is 78 % of 36 V, the closest step
     static constexpr uint8_t RESTORE_MAX_ATTEMPTS = 3;
     static constexpr uint8_t RESTORE_MAX_EPR_PROBES = 4;
@@ -385,6 +387,9 @@ private:
     bool deferToEprExit(RequestedContractType type, uint32_t voltage_mv, uint32_t current_ma, int8_t pdo_index);
     bool startEprExit(uint32_t avs_mv, uint32_t avs_ma, int8_t avs_index);
     void requestDeferredTarget();
+    void serviceEprExitRetarget();
+    bool isVoltageLeftToTps() const;  // Highest-voltage mode: nothing requested, the TPS decides
+    bool isAtDefaultVoltage() const;  // 5 V, with or without a contract
     void pinDefaultVoltage();
     uint8_t readSourceCapabilities();
     void logPdRegisters(const char* when);  // Debug builds only
