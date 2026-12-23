@@ -42,6 +42,13 @@ public:
     // Check if workflow is active
     bool isActive() const { return _active; }
 
+    // True while comparing or writing: must be pumped to completion, must not time out.
+    // A workflow that never ran also reports COMPARING, so check _active as well.
+    bool isBusy() const {
+        return _active && (_stage == TpsEepromWorkflowStage::COMPARING ||
+                           _stage == TpsEepromWorkflowStage::FLASHING);
+    }
+
     // Get current stage for display
     TpsEepromWorkflowStage getStage() const { return _stage; }
 

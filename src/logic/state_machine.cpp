@@ -220,6 +220,10 @@ bool StateMachine::update() {
         event = EncoderEvent::NONE;
     }
 
+    if (event != EncoderEvent::NONE) {
+        _last_activity_time = get_absolute_time();
+    }
+
     // State-specific handling
     switch (_state) {
         case AppState::BOOT:
@@ -257,15 +261,12 @@ bool StateMachine::update() {
     // stepper would stop and leave a half-written TPS26750 EEPROM that boots from
     // a corrupt image next power cycle. The load switch is already off, so
     // finishing the I2C write is safe: pump it here regardless of state.
-    {
-        TpsEepromWorkflowStage stage = tpsEepromWorkflow.getStage();
-        if (stage == TpsEepromWorkflowStage::COMPARING || stage == TpsEepromWorkflowStage::FLASHING) {
-            _last_activity_time = get_absolute_time();
-            // The ADJUST branch already pumped it this loop; only drive it here
-            // when a transition (fault) pulled us out of the flash screen.
-            if (_state != AppState::ADJUST || _adjust_mode != AdjustMode::EEPROM_FLASH) {
-                tpsEepromWorkflow.update();
-            }
+    if (tpsEepromWorkflow.isBusy()) {
+        _last_activity_time = get_absolute_time();
+        // The ADJUST branch already pumped it this loop; only drive it here
+        // when a transition (fault) pulled us out of the flash screen.
+        if (_state != AppState::ADJUST || _adjust_mode != AdjustMode::EEPROM_FLASH) {
+            tpsEepromWorkflow.update();
         }
     }
 
@@ -1224,6 +1225,10 @@ void StateMachine::handleOutputButtons() {
     // Check for button presses to wake from dim
     bool btn1_clicked = Interrupts::checkBtn1Clicked();
     bool btn2_clicked = Interrupts::checkBtn2Clicked();
+
+    if (btn1_clicked || btn2_clicked) {
+        _last_activity_time = get_absolute_time();
+    }
 
     // Wake from dim on any button press. The waking press only undims — it is
     // swallowed here (no load-switch / 17V toggle) so a blind press on a dark
