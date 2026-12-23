@@ -601,6 +601,9 @@ void DisplayManager::drawBootText() {
 
 void DisplayManager::drawBootProgress() {
     uint8_t progress = stateMachine.getBootProgress();
+    if (!_needs_full_redraw && _last_boot_progress <= 100 && progress < _last_boot_progress) {
+        progress = _last_boot_progress;  // Never move backwards
+    }
     if (_needs_full_redraw || progress < _last_boot_progress) {
         drawProgressBar(MARGIN * 3, 282, SCREEN_WIDTH - MARGIN * 6, 16, progress,
                         PROGRESS_GRADIENT_START, PROGRESS_GRADIENT_END);

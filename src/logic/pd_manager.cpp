@@ -231,6 +231,10 @@ PdManager::PdManager()
     , _guard_reached(false)
     , _tuning_hold_until(nil_time)
     , _epr_settle_until(nil_time)
+    , _vbus_settled_since(nil_time)
+    , _vbus_settled_mv(0)
+    , _next_vbus_check(nil_time)
+    , _next_contract_poll(nil_time)
     , _prime_time(nil_time)
     , _prime_reached(nil_time)
 {
@@ -287,13 +291,17 @@ void PdManager::update() {
         handlePdInterrupt();
     }
 
+    trackVbusSettling();
+
     // Check negotiation timeout and polling fallback
     if (_negotiation_state == NegotiationState::REQUESTING) {
         uint32_t elapsed_ms = absolute_time_diff_us(_negotiation_start, get_absolute_time()) / 1000;
 
-        // Polling fallback: if no interrupt after 500ms, poll the active contract
-        // Some PD2.0 sources don't fire NEW_CONTRACT_AS_SINK interrupt reliably
-        if (elapsed_ms >= POLLING_FALLBACK_MS) {
+        // Poll the active contract: the NEW_CONTRACT_AS_SINK interrupt is not reliable. The
+        // EPR exit keeps a slower pace, which leaves VBUS time to fall between its steps.
+        const uint32_t first_poll_ms = _epr_exit_state == EprExitState::NONE ? CONTRACT_POLL_MS : POLLING_FALLBACK_MS;
+        if (elapsed_ms >= first_poll_ms && absolute_time_diff_us(_next_contract_poll, get_absolute_time()) >= 0) {
+            _next_contract_poll = make_timeout_time_ms(CONTRACT_POLL_MS);
             uint32_t current_voltage_mv, current_current_ma;
             if (hw.pdController.getActiveContract(current_voltage_mv, current_current_ma)) {
                 bool contract_changed_from_pre_request =
@@ -430,7 +438,7 @@ void PdManager::update() {
     if (_pd_revision[0] == '\0' && _charger_connected) {
         if (absolute_time_diff_us(_next_pdo_retry, get_absolute_time()) >= 0) {
             _next_pdo_retry = make_timeout_time_ms(PDO_RETRY_INTERVAL_MS);
-            _pdo_count = hw.pdController.getSourceCapabilities(_pdo_cache, AppConfig::MAX_PDO_COUNT);
+            _pdo_count = readSourceCapabilities();
             _pdos_valid = (_pdo_count > 0);
             if (_pdos_valid) {
                 detectPdRevision();
@@ -485,10 +493,19 @@ void PdManager::update() {
 // PDO Access
 // ============================================================================
 
+uint8_t PdManager::readSourceCapabilities() {
+    uint8_t count = hw.pdController.getSourceCapabilities(_pdo_cache, AppConfig::MAX_PDO_COUNT);
+    if (count > 0 && !isPlausibleSourceList(_pdo_cache, count)) {
+        LOG_WARN("Ignoring an implausible charger profile list (%u PDOs, first %lumV)", count, _pdo_cache[0].voltage_mv);
+        return 0;  // Read again later
+    }
+    return count;
+}
+
 uint8_t PdManager::getPdoCount() {
     // Refresh cache if needed
     if (!_pdos_valid) {
-        _pdo_count = hw.pdController.getSourceCapabilities(_pdo_cache, AppConfig::MAX_PDO_COUNT);
+        _pdo_count = readSourceCapabilities();
         _pdos_valid = (_pdo_count > 0);
         if (_pdos_valid) detectPdRevision();
     }
@@ -521,7 +538,7 @@ bool PdManager::getChargerDiagInfo(ChargerDiagInfo& info) {
     }
 
     if (!_pdos_valid) {
-        _pdo_count = hw.pdController.getSourceCapabilities(_pdo_cache, AppConfig::MAX_PDO_COUNT);
+        _pdo_count = readSourceCapabilities();
         _pdos_valid = (_pdo_count > 0);
         if (_pdos_valid) {
             detectPdRevision();
@@ -920,6 +937,12 @@ bool PdManager::requestFixedVoltage(uint32_t voltage_mv, uint32_t current_ma) {
             cancelEprEntry();
             return false;
         }
+        if (_active_contract.voltage_mv < EPR_DIRECT_MIN_MV) {
+            // No intermediate step is known: a direct jump makes chargers cut the power.
+            LOG_ERROR("Fixed %lumV refused: no way to climb from %lumV", voltage_mv, _active_contract.voltage_mv);
+            _negotiation_state = NegotiationState::FAILED;
+            return false;
+        }
     }
 
     return sendFixedRequest(voltage_mv, current_ma);
@@ -948,12 +971,13 @@ void PdManager::serviceEprEntry() {
         return;  // Step still in flight
     }
 
-    // Let the source settle before asking for the next voltage.
+    // Let the source settle before asking for the next voltage: measured, or long enough.
     if (is_nil_time(_epr_entry_next_step)) {
-        _epr_entry_next_step = make_timeout_time_ms(EPR_ENTRY_SETTLE_MS);
+        _epr_entry_next_step = make_timeout_time_ms(EPR_SETTLE_MS);
         return;
     }
-    if (absolute_time_diff_us(_epr_entry_next_step, get_absolute_time()) < 0) {
+    if (!isVbusSettled(EPR_STEP_STABLE_MS) &&
+        absolute_time_diff_us(_epr_entry_next_step, get_absolute_time()) < 0) {
         return;
     }
     _epr_entry_next_step = nil_time;
@@ -1352,7 +1376,7 @@ void PdManager::handlePdInterrupt() {
 
         // Refresh PDO cache and PD revision if not yet valid (e.g. cold boot)
         if (!_pdos_valid) {
-            _pdo_count = hw.pdController.getSourceCapabilities(_pdo_cache, AppConfig::MAX_PDO_COUNT);
+            _pdo_count = readSourceCapabilities();
             _pdos_valid = (_pdo_count > 0);
             if (_pdos_valid) {
                 detectPdRevision();
@@ -1375,7 +1399,7 @@ void PdManager::handlePdInterrupt() {
 
         // Invalidate and refresh PDO cache
         _pdos_valid = false;
-        _pdo_count = hw.pdController.getSourceCapabilities(_pdo_cache, AppConfig::MAX_PDO_COUNT);
+        _pdo_count = readSourceCapabilities();
         _pdos_valid = (_pdo_count > 0);
 
         if (_pdos_valid) {
@@ -1558,7 +1582,7 @@ bool PdManager::waitForPdos(uint32_t timeout_ms) {
     }
 
     if (!_pdos_valid) {
-        _pdo_count = hw.pdController.getSourceCapabilities(_pdo_cache, AppConfig::MAX_PDO_COUNT);
+        _pdo_count = readSourceCapabilities();
         _pdos_valid = (_pdo_count > 0);
 
         if (_pdos_valid) {
@@ -1946,8 +1970,30 @@ bool PdManager::isVoltageInTransition() const {
     return isEprTransitionActive() || (_restore_active && _pdo_count > 0) ||
            (_negotiation_state == NegotiationState::REQUESTING &&
             _requested_voltage_mv > AppConfig::EPR_SPR_MAX_MV) ||
-           (!is_nil_time(_epr_settle_until) &&
+           (!is_nil_time(_epr_settle_until) && !isVbusSettled(EPR_TARGET_STABLE_MS) &&
             absolute_time_diff_us(get_absolute_time(), _epr_settle_until) > 0);
+}
+
+void PdManager::trackVbusSettling() {
+    if (absolute_time_diff_us(_next_vbus_check, get_absolute_time()) < 0) {
+        return;
+    }
+    _next_vbus_check = make_timeout_time_ms(VBUS_CHECK_MS);
+    const uint32_t contract_mv = _active_contract.valid ? _active_contract.voltage_mv : 0;
+    const float vbus_mv = hw.adc.getVBUS() * 1000.0f;
+    if (contract_mv == 0 || contract_mv != _vbus_settled_mv ||
+        vbus_mv < contract_mv * VBUS_SETTLED_MIN_RATIO || vbus_mv > contract_mv * VBUS_SETTLED_MAX_RATIO) {
+        _vbus_settled_mv = contract_mv;
+        _vbus_settled_since = nil_time;
+    } else if (is_nil_time(_vbus_settled_since)) {
+        _vbus_settled_since = get_absolute_time();
+    }
+}
+
+bool PdManager::isVbusSettled(uint32_t stable_ms) const {
+    return _active_contract.valid && _active_contract.voltage_mv == _vbus_settled_mv &&
+           !is_nil_time(_vbus_settled_since) &&
+           absolute_time_diff_us(_vbus_settled_since, get_absolute_time()) / 1000 >= stable_ms;
 }
 
 bool PdManager::withdrawUnansweredRestore() {
@@ -2021,7 +2067,7 @@ void PdManager::serviceStartupRestore() {
         if (is_nil_time(_restore_reached)) {
             _restore_reached = get_absolute_time();
         }
-        if (_active_contract.voltage_mv > AppConfig::EPR_SPR_MAX_MV &&
+        if (_active_contract.voltage_mv > AppConfig::EPR_SPR_MAX_MV && !isVbusSettled(EPR_TARGET_STABLE_MS) &&
             absolute_time_diff_us(_restore_reached, get_absolute_time()) / 1000 < EPR_SETTLE_MS) {
             _restore_next = make_timeout_time_ms(RESTORE_EPR_POLL_MS);
             return;

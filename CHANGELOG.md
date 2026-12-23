@@ -6,11 +6,13 @@
 
 - A saved 28/36/48 V fixed contract no longer sends the board into an endless reboot loop with chargers that reject a direct jump from 5 V. The firmware now waits at 5 V for the charger's profiles, then climbs in steps (5 V, 20 V, 28 V, target). Selecting these voltages from the menu or the CLI uses the same steps.
 - Restoring the saved contract no longer gives up when the charger answers late or misses a request: the firmware retries for up to 12 s, in the background if needed, and tries again when the charger publishes more profiles. If three restores in a row cut the power before the voltage is reached, the next boot stays at 5 V, and the one after tries again. Unplugging the charger once the voltage is reached hardly counts.
+- The board no longer reboots in a loop at the end of the boot bar. The PD controller can take 10 ms to answer while a charger attaches, but reads were abandoned after 5 ms (since v2.0.4). The next reads then returned corrupted charger profiles, and the firmware could request a voltage no charger offers. Reads now wait long enough, corrupted answers are rejected, and a voltage above 20 V is never requested directly from 5 V.
 - The output can no longer be switched on during boot or while the voltage is climbing to a 28/36/48 V target, and auto-output waits for the saved voltage to be reached. If the output is switched on before the charger has answered, the voltage stays at 5 V.
 - Auto-dim and the 20 s menu timeout now work. Before, neither fired until the Flash EEPROM screen had been opened once. Output buttons count as activity too.
 - Accumulated charge (screen and `MEAS:CHARGE?`) no longer reads 1000x too high.
 - Chargers offering PPS up to 21 V are no longer mistaken for EPR chargers, which hid their 28 V and higher profiles.
 - Boot is up to 0.8 s faster when the charger's profiles are already known.
+- Restoring a 28/36/48 V contract at boot is about 2 s faster: each step follows the measured voltage instead of a fixed wait. The loading bar follows the real progress and is only full when the board is ready.
 - Auto-output at boot now refuses to enable the output when the INA228 power monitor is missing, like the button and the CLI.
 - An encoder press is no longer occasionally counted as two clicks.
 - Entering remote mode with a menu open now returns to the main screen, so the RMT badge is visible.

@@ -9,6 +9,7 @@
 #include "pd_manager.h"
 #include "pd_diagnostics.h"
 #include "settings.h"
+#include "safety.h"
 #include "tps_eeprom_workflow.h"
 #include "cc_controller.h"
 #include "ui/display_manager.h"
@@ -1441,23 +1442,31 @@ uint8_t StateMachine::getBootProgress() const {
         return static_cast<uint8_t>(5 + (static_cast<uint16_t>(_boot_patch_progress) * 25) / 100);
     }
 
-    // Progress based on current boot stage
-    // Stage 0:  5%   (logo/melody, before config push)
-    // Stage 1: 50%   (PDO discovery)
-    // Stage 2: 75%   (negotiation)
-    // Stage 3: 100%  (ready)
-    switch (_boot_stage) {
-        case 0: return 5;
-        case 1: return 50;
-        case 2: return 75;
-        case 3: return 100;
-        default: return 100;
+    // Stage 0:    5 %     (logo/melody, before config push)
+    // Stage 1:   30-55 %  (PDO discovery, advances with time)
+    // Stage 2-3: 60-95 %  (negotiation, follows the measured voltage)
+    // Done:     100 %
+    if (_boot_stage == 0) return 5;
+    if (_boot_stage == 1) {
+        uint32_t elapsed_ms = absolute_time_diff_us(_state_enter_time, get_absolute_time()) / 1000;
+        if (elapsed_ms > AppConfig::BOOT_PDO_TIMEOUT_MS) elapsed_ms = AppConfig::BOOT_PDO_TIMEOUT_MS;
+        return static_cast<uint8_t>(30 + elapsed_ms * 25 / AppConfig::BOOT_PDO_TIMEOUT_MS);
     }
+    if (_boot_stage >= 3 && !pdManager.hasPendingRequestedContract()) return 100;
+
+    const float target_v = settings.getLastRequestedVoltageMv() / 1000.0f;
+    const float vbus_v = safety.getState().vbus_voltage_v;
+    if (target_v <= 5.0f || vbus_v <= 5.0f) return 60;
+    const float done = vbus_v >= target_v ? 1.0f : (vbus_v - 5.0f) / (target_v - 5.0f);
+    return static_cast<uint8_t>(60 + done * 35);
 }
 
 const char* StateMachine::getBootStageMessage() const {
     if (_boot_patch_active) {
         return "Loading PD config...";
+    }
+    if (_boot_stage >= 2 && pdManager.hasPendingRequestedContract()) {
+        return "Restoring voltage...";
     }
     if (_boot_stage < BOOT_STAGE_COUNT) {
         return BOOT_MESSAGES[_boot_stage];

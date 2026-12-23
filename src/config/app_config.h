@@ -11,8 +11,8 @@ namespace AppConfig {
     // Timing Constants
     // -------------------------------------------------------------------------
     constexpr uint32_t BOOT_DURATION_MS = 2000;        // Boot screen max duration [ms]
-    constexpr uint32_t BOOT_MIN_DISPLAY_MS = 500;      // Minimum boot screen time [ms]
-    constexpr uint32_t BOOT_READY_DELAY_MS = 300;      // Time to show "Ready!" before transition [ms]
+    constexpr uint32_t BOOT_MIN_DISPLAY_MS = 100;      // Minimum boot screen time [ms]
+    constexpr uint32_t BOOT_READY_DELAY_MS = 100;      // Time to show "Ready!" before transition [ms]
     constexpr uint32_t MENU_TIMEOUT_MS = 20000;        // Auto-return from menu [ms]
     constexpr uint32_t DISPLAY_UPDATE_MS = 100;        // Main screen refresh rate [ms]
     constexpr uint32_t ENCODER_LONG_PRESS_MS = 300;    // Long press threshold [ms]
@@ -30,7 +30,7 @@ namespace AppConfig {
     // -------------------------------------------------------------------------
     constexpr uint32_t BOOT_PDO_TIMEOUT_MS = 800;               // PDO discovery timeout during boot [ms]
     constexpr uint32_t BOOT_NEGOTIATION_TIMEOUT_MS = 1000;      // Contract negotiation timeout during boot [ms]
-    constexpr uint32_t BOOT_EPR_POLL_INTERVAL_MS = 150;         // EPR PDO poll interval during boot [ms]
+    constexpr uint32_t BOOT_EPR_POLL_INTERVAL_MS = 100;         // EPR PDO poll interval during boot [ms]
     constexpr uint32_t BOOT_EPR_TIMEOUT_MS = 600;               // Non-EPR charger EPR probe timeout [ms]
     constexpr uint32_t BOOT_EPR_CONTRACT_TIMEOUT_MS = 1200;     // EPR contract settlement timeout [ms]
     constexpr uint32_t BOOT_PENDING_CONTRACT_TIMEOUT_MS = 5000; // Max total boot time while waiting for delayed startup contract [ms]
@@ -115,6 +115,7 @@ namespace AppConfig {
     // USB PD Constants
     // -------------------------------------------------------------------------
     constexpr uint8_t MAX_PDO_COUNT = 13;              // Max PDOs (7 SPR + 6 EPR per USB-PD spec)
+    constexpr uint32_t EPR_MAX_MV = 48000;             // Highest voltage USB-PD 3.1 defines [mV]
     constexpr uint32_t EPR_SPR_MAX_MV = 20000;         // EPR/SPR boundary: voltages >20V are EPR [mV]
     constexpr uint32_t EPR_PROBE_DELAY_MS = 150;       // Delay after EPR probe before reading PDOs [ms]
 

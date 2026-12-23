@@ -368,6 +368,22 @@ inline bool isEprPdo(const TPS26750_SourceCapability& pdo) {
 }
 
 /// @brief True when at least one advertised PDO is an EPR PDO.
+/// @brief Reject lists no USB-PD charger can send (a corrupted or half-written read).
+/// 5 V fixed is mandatory, and the only fixed voltages above 20 V are 28, 36 and 48 V.
+inline bool isPlausibleSourceList(const TPS26750_SourceCapability* pdos, uint8_t count) {
+    bool has_5v = false;
+    for (uint8_t i = 0; i < count; i++) {
+        const uint32_t mv = pdos[i].voltage_mv;
+        if (pdos[i].is_pps || pdos[i].is_avs) {
+            if (mv > AppConfig::EPR_MAX_MV) return false;
+            continue;
+        }
+        if (mv == 5000) has_5v = true;
+        if (mv > AppConfig::EPR_SPR_MAX_MV && mv != 28000 && mv != 36000 && mv != 48000) return false;
+    }
+    return has_5v;
+}
+
 inline bool hasEprPdos(const TPS26750_SourceCapability* pdos, uint8_t count) {
     for (uint8_t i = 0; i < count; i++) {
         if (isEprPdo(pdos[i])) {

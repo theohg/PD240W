@@ -562,3 +562,35 @@ TEST_CASE("nextEprEntryStep: falls through when steps are missing", "[pd_diag][e
     const TPS26750_SourceCapability only_48v[] = {fixedPdo(5000, 3000), fixedPdo(48000, 5000)};
     CHECK(nextEprEntryStep(5000, false, 48000, only_48v, 2) == -1);
 }
+
+TEST_CASE("isPlausibleSourceList rejects corrupted reads", "[pd_diagnostics]") {
+    auto fixed = [](uint32_t mv, uint32_t ma) {
+        TPS26750_SourceCapability p{};
+        p.voltage_mv = mv;
+        p.max_current_ma = ma;
+        return p;
+    };
+    TPS26750_SourceCapability avs{};
+    avs.is_avs = true;
+    avs.min_voltage_mv = 15000;
+    avs.voltage_mv = 48000;
+    avs.max_current_ma = 5000;
+
+    const TPS26750_SourceCapability real[] = {fixed(5000, 3000), fixed(9000, 3000), fixed(15000, 3000), fixed(20000, 5000),
+                                              fixed(28000, 5000), fixed(36000, 5000), fixed(48000, 5000), avs};
+    CHECK(isPlausibleSourceList(real, 8));
+    CHECK(isPlausibleSourceList(real, 1));  // 5 V only, like a computer port
+
+    // Read from a TPS26750 left in the middle of an I2C transfer: no 5 V, 29.45 V fixed
+    const TPS26750_SourceCapability garbage[] = {fixed(29450, 2550), fixed(1650, 990)};
+    CHECK_FALSE(isPlausibleSourceList(garbage, 2));
+    CHECK_FALSE(isPlausibleSourceList(garbage + 1, 1));
+
+    const TPS26750_SourceCapability mixed[] = {fixed(5000, 3000), fixed(29450, 2550)};
+    CHECK_FALSE(isPlausibleSourceList(mixed, 2));
+
+    avs.voltage_mv = 51100;
+    const TPS26750_SourceCapability too_high[] = {fixed(5000, 3000), avs};
+    CHECK_FALSE(isPlausibleSourceList(too_high, 2));
+    CHECK_FALSE(isPlausibleSourceList(real, 0));
+}

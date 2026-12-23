@@ -333,6 +333,18 @@ private:
     bool _guard_reached;            // The target was measured on VBUS (or nothing to measure)
     absolute_time_t _tuning_hold_until;
     absolute_time_t _epr_settle_until;
+    // Measured VBUS inside the band around the active contract, and since when
+    absolute_time_t _vbus_settled_since;
+    uint32_t _vbus_settled_mv;
+    absolute_time_t _next_vbus_check;
+    absolute_time_t _next_contract_poll;
+    static constexpr uint32_t VBUS_CHECK_MS = 10;
+    static constexpr float VBUS_SETTLED_MIN_RATIO = 0.88f;  // Wider than the ADC error, narrower
+    static constexpr float VBUS_SETTLED_MAX_RATIO = 1.12f;  // than any step of the climb
+    static constexpr uint32_t EPR_STEP_STABLE_MS = 150;
+    static constexpr uint32_t EPR_TARGET_STABLE_MS = 250;
+    static constexpr uint32_t EPR_DIRECT_MIN_MV = 14000;    // Below, never request an EPR voltage directly
+    static constexpr uint32_t CONTRACT_POLL_MS = 25;
     static constexpr uint32_t EPR_SETTLE_MS = 1000;   // Longest EPR supply transition
     static constexpr uint32_t TUNING_HOLD_MS = 1000;  // Covers the "Ready!" screen
     static constexpr uint32_t TUNING_BOOT_HOLD_MS = 10000;  // Longer than the boot screen
@@ -344,7 +356,7 @@ private:
     static constexpr uint32_t RESTORE_POLL_MS = 300;
     static constexpr uint32_t RESTORE_TARGET_TOLERANCE_MV = 100;  // PPS/AVS targets are rounded down
     static constexpr uint32_t RESTORE_EPR_WAIT_MS = 500;
-    static constexpr uint32_t RESTORE_EPR_POLL_MS = 100;
+    static constexpr uint32_t RESTORE_EPR_POLL_MS = 25;
     static constexpr uint32_t RESTORE_GUARD_HOLD_MS = 2000;
     static constexpr uint32_t RESTORE_REACHED_HOLD_MS = 500;
     static constexpr float RESTORE_REACHED_RATIO = 0.85f;  // 28 V is 78 % of 36 V, the closest step
@@ -355,6 +367,9 @@ private:
     void noteExplicitRequest();
     void serviceRestoreGuard();
     void serviceRestoreFallback();
+    void trackVbusSettling();
+    bool isVbusSettled(uint32_t stable_ms) const;
+    uint8_t readSourceCapabilities();
     void logPdRegisters(const char* when);  // Debug builds only
     bool sendStartupPrime();
 
