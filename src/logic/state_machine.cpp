@@ -1351,7 +1351,11 @@ void StateMachine::serviceAutoOutput() {
     if (!_auto_output_pending) {
         return;
     }
-    if (!pdManager.isRequestedContractSatisfied() || pdManager.hasStartupRestoreFailed()) {
+    if (!settings.isAutoOutput()) {
+        _auto_output_pending = false;  // Turned off while the restore was running
+        return;
+    }
+    if (!pdManager.isRequestedContractSatisfied() || pdManager.isStartupContractAbandoned()) {
         if (!pdManager.isStartupRestoreActive()) {
             // Drop it now: it must not fire later, when the user picks a voltage.
             _auto_output_pending = false;
@@ -1381,7 +1385,7 @@ OutputResult StateMachine::setLoadSwitch(bool on) {
         }
         // Never raise the voltage under a load the user connected at a lower one: wait for
         // the climb to end, and drop a restore that has not started yet.
-        if (pdManager.isVoltageInTransition()) {
+        if (_state == AppState::BOOT || pdManager.isVoltageInTransition()) {
             LOG_WARN("Load switch refused: voltage still changing");
             return OutputResult::VOLTAGE_CHANGING;
         }

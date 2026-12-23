@@ -10,7 +10,7 @@
 // supply. Without a trace of the failed attempt the next boot tries again, forever.
 //
 // The trace is an append-only byte log in its own flash sector: one byte when an
-// attempt starts, one when it ends under control. Programming a byte needs no erase,
+// attempt starts, one once the board has survived it. Programming a byte needs no erase,
 // so it is quick, causes little wear and cannot corrupt the settings when power dies.
 // Settings owns the flash access; this header only interprets the bytes.
 // ============================================================================
@@ -21,9 +21,9 @@ constexpr uint8_t BLANK = 0xFF;
 constexpr uint8_t ATTEMPT = 0x5A;
 constexpr uint8_t ENDED = 0xA5;
 
-// Attempts in a row that may die before the restore is skipped. Two, so that
-// unplugging the charger once during the climb does not disable it.
-constexpr uint8_t MAX_UNFINISHED = 2;
+// Attempts in a row that may die before the restore is skipped. More than one, so that
+// unplugging the charger during or just after the climb does not disable it.
+constexpr uint8_t MAX_UNFINISHED = 3;
 
 struct State {
     size_t next;         // Index of the first blank byte (== size when the log is full)
@@ -45,6 +45,11 @@ inline State scan(const uint8_t* log, size_t size) {
 
 inline bool isBlocked(const State& state) {
     return state.unfinished >= MAX_UNFINISHED;
+}
+
+// An attempt needs two bytes: ATTEMPT now, ENDED later.
+inline bool hasRoomForAttempt(const State& state, size_t size) {
+    return state.next + 2 <= size;
 }
 
 }  // namespace RestoreGuard

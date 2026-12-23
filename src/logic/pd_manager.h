@@ -167,14 +167,14 @@ public:
     void armStartupRestore();
     void cancelStartupRestore();
     bool isStartupRestoreActive() const { return _restore_active; }
-    // The saved contract could not be restored: the voltage is not the one the user saved.
-    bool hasStartupRestoreFailed() const { return _restore_failed; }
+    // The saved contract could not be restored, or the user chose another one meanwhile.
+    bool isStartupContractAbandoned() const { return _restore_abandoned; }
 
     // False while the 5 V request that precedes an EPR restore is still being negotiated.
     bool isStartupPrimeSettled();
 
-    // The firmware is moving VBUS through intermediate voltages.
-    bool isVoltageInTransition() const { return isEprTransitionActive() || (_restore_active && _pdo_count > 0); }
+    // VBUS is on its way to another voltage, possibly through intermediate steps.
+    bool isVoltageInTransition() const;
 
     // Wait for PDOs with timeout (non-blocking polling, call repeatedly in loop)
     // Returns true when PDOs are available, false if still waiting
@@ -322,7 +322,9 @@ private:
     uint8_t _restore_epr_probes;
     absolute_time_t _restore_start;
     absolute_time_t _restore_next;
-    bool _restore_failed;
+    absolute_time_t _restore_reached;
+    bool _restore_abandoned;
+    absolute_time_t _guard_quiet_since;
     absolute_time_t _prime_time;
     absolute_time_t _prime_reached;
     static constexpr uint32_t PRIME_SETTLE_TIMEOUT_MS = 1000;
@@ -330,10 +332,15 @@ private:
     static constexpr uint32_t RESTORE_NO_PDO_TIMEOUT_MS = 5000;  // Probably not a PD charger
     static constexpr uint32_t RESTORE_POLL_MS = 300;
     static constexpr uint32_t RESTORE_EPR_WAIT_MS = 500;
+    static constexpr uint32_t RESTORE_EPR_SETTLE_MS = 1000;  // Longest EPR supply transition
+    static constexpr uint32_t RESTORE_EPR_POLL_MS = 100;
+    static constexpr uint32_t RESTORE_GUARD_HOLD_MS = 2000;
     static constexpr uint8_t RESTORE_MAX_ATTEMPTS = 3;
     static constexpr uint8_t RESTORE_MAX_EPR_PROBES = 3;
 
     void serviceStartupRestore();
+    void noteExplicitRequest();
+    void serviceRestoreGuard();
     void logPdRegisters(const char* when);  // Debug builds only
     bool sendStartupPrime();
 

@@ -26,16 +26,17 @@ TEST_CASE("restore guard: a blank log allows the restore", "[restore_guard]") {
     CHECK_FALSE(isBlocked(log.state()));
 }
 
-TEST_CASE("restore guard: blocks after two attempts that never ended", "[restore_guard]") {
+TEST_CASE("restore guard: blocks after three attempts that never ended", "[restore_guard]") {
     Log log;
     log.append(ATTEMPT);
-    CHECK_FALSE(isBlocked(log.state()));  // one cut may be the user unplugging
+    log.append(ATTEMPT);
+    CHECK_FALSE(isBlocked(log.state()));  // may be the user unplugging the charger
     log.append(ATTEMPT);
     CHECK(isBlocked(log.state()));
 
     log.append(ENDED);  // the user picked another voltage
     CHECK_FALSE(isBlocked(log.state()));
-    CHECK(log.state().next == 3);
+    CHECK(log.state().next == 4);
 }
 
 TEST_CASE("restore guard: normal boots never block", "[restore_guard]") {
@@ -56,6 +57,10 @@ TEST_CASE("restore guard: full log and foreign data", "[restore_guard]") {
 
     memset(full, 0x00, sizeof(full));  // garbage never blocks
     CHECK_FALSE(isBlocked(scan(full, sizeof(full))));
+
+    CHECK(hasRoomForAttempt(State{6, 0}, 8));
+    CHECK_FALSE(hasRoomForAttempt(State{7, 0}, 8));
+    CHECK_FALSE(hasRoomForAttempt(State{8, 0}, 8));
 
     uint8_t many[300];
     memset(many, ATTEMPT, sizeof(many));  // counter saturates instead of wrapping

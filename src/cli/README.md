@@ -47,7 +47,7 @@ minicom -D /dev/ttyACM0 -b 115200
 | `NOT_AVAILABLE` | Operation not possible (e.g. PPS command with no PPS contract, buck with low VBUS) |
 | `FAULT_ACTIVE` | Output command rejected because a safety fault is active |
 | `NO_POWER_MONITOR` | Load switch refused: INA228 power monitor did not initialize (no current sensing / overcurrent protection) |
-| `VOLTAGE_CHANGING` | Load switch refused: the voltage is still climbing to the requested one, retry in a few seconds |
+| `VOLTAGE_CHANGING` | Load switch refused: the board is still booting or the voltage is still climbing to the requested one. Retry in a few seconds |
 | `NO_FAULT` | `SYST:FAULT:ACK` when the device is not in a fault state |
 | `NOT_QUERYABLE` | Query form (`?`) sent to an action-only command |
 

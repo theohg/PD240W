@@ -25,18 +25,14 @@ namespace {
 
 using namespace SettingsStorage;
 
-// Append one byte to the guard log, erasing it first when full.
-void appendGuardByte(const RestoreGuard::State& state, uint8_t value) {
-    size_t index = state.next;
-    const bool full = index >= FLASH_SECTOR_SIZE;
-    if (full) index = 0;
-
+// Append one byte to the guard log, erasing it first on request (index is then 0).
+void appendGuardByte(size_t index, uint8_t value, bool erase) {
     uint8_t page[FLASH_PAGE_SIZE];
     memset(page, RestoreGuard::BLANK, sizeof(page));  // 0xFF leaves existing bytes unchanged
     page[index % FLASH_PAGE_SIZE] = value;
 
     uint32_t interrupts = save_and_disable_interrupts();
-    if (full) flash_range_erase(GUARD_OFFSET, FLASH_SECTOR_SIZE);
+    if (erase) flash_range_erase(GUARD_OFFSET, FLASH_SECTOR_SIZE);
     flash_range_program(GUARD_OFFSET + (index / FLASH_PAGE_SIZE) * FLASH_PAGE_SIZE, page, FLASH_PAGE_SIZE);
     restore_interrupts(interrupts);
 }
@@ -274,14 +270,18 @@ bool Settings::beginEprRestore() {
     if (RestoreGuard::isBlocked(state)) {
         return false;
     }
-    appendGuardByte(state, RestoreGuard::ATTEMPT);
+    // Make room for the ENDED byte too: that one may be written with the output on, when
+    // an erase would hold off the overcurrent interrupt for too long.
+    const bool erase = !RestoreGuard::hasRoomForAttempt(state, FLASH_SECTOR_SIZE);
+    appendGuardByte(erase ? 0 : state.next, RestoreGuard::ATTEMPT, erase);
     return true;
 }
 
 void Settings::endEprRestore() {
     RestoreGuard::State state = RestoreGuard::scan(GUARD_LOG, FLASH_SECTOR_SIZE);
     if (state.unfinished > 0) {
-        appendGuardByte(state, RestoreGuard::ENDED);
+        const bool erase = state.next >= FLASH_SECTOR_SIZE;
+        appendGuardByte(erase ? 0 : state.next, RestoreGuard::ENDED, erase);
     }
 }
 

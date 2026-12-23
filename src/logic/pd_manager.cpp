@@ -223,7 +223,9 @@ PdManager::PdManager()
     , _restore_epr_probes(0)
     , _restore_start(nil_time)
     , _restore_next(nil_time)
-    , _restore_failed(false)
+    , _restore_reached(nil_time)
+    , _restore_abandoned(false)
+    , _guard_quiet_since(nil_time)
     , _prime_time(nil_time)
     , _prime_reached(nil_time)
 {
@@ -408,6 +410,7 @@ void PdManager::update() {
 
     serviceEprEntry();
     serviceStartupRestore();
+    serviceRestoreGuard();
 
     // Deferred PDO discovery: if PD revision is unknown, TPS26750 may have negotiated
     // before RP2040 GPIO interrupts were set up (missed edge at cold boot).
@@ -802,18 +805,21 @@ bool PdManager::sendStartupPrime() {
         return requestFixedVoltage(5000, startup_current_ma);
     }
 
-    if (snapshot.type == SavedStartupContractType::FIXED && saved_target_mv > AppConfig::EPR_SPR_MAX_MV) {
-        // A direct jump from 5 V to an EPR fixed voltage hard-resets some chargers. The
-        // board loses power, reboots and tries again, forever. Only keep an EPR contract
-        // that survived a warm reboot; otherwise wait at 5 V until the PDOs are known and
-        // negotiateStartupContract() can climb in steps.
+    // PPS reaches 21 V but is never EPR.
+    if (snapshot.type != SavedStartupContractType::PPS && saved_target_mv > AppConfig::EPR_SPR_MAX_MV) {
+        // An EPR request can make a charger hard-reset, for instance a direct jump from 5 V
+        // to a fixed EPR voltage. The board then loses power, reboots and tries again,
+        // forever. Only keep an EPR contract that survived a warm reboot; otherwise wait at
+        // 5 V for negotiateStartupContract(), which climbs in steps and is guarded.
         if (refreshActiveContract() && _active_contract.voltage_mv > AppConfig::EPR_SPR_MAX_MV) {
-            LOG_INFO("Startup pre-boot request: already in EPR at %lumV, restoring fixed %lumV",
+            LOG_INFO("Startup pre-boot request: already in EPR at %lumV, restoring %lumV",
                      _active_contract.voltage_mv, saved_target_mv);
-            return requestFixedVoltage(saved_target_mv, startup_current_ma);
+            return snapshot.type == SavedStartupContractType::FIXED
+                       ? requestFixedVoltage(saved_target_mv, startup_current_ma)
+                       : requestAvsVoltage(saved_target_mv, startup_current_ma);
         }
         _prime_time = get_absolute_time();
-        LOG_INFO("Startup pre-boot request: clamping to 5V until PDO discovery can restore fixed EPR target %lumV",
+        LOG_INFO("Startup pre-boot request: clamping to 5V until PDO discovery can restore EPR target %lumV",
                  saved_target_mv);
         return requestFixedVoltage(5000, startup_current_ma);
     }
@@ -822,12 +828,6 @@ bool PdManager::sendStartupPrime() {
         LOG_INFO("Startup pre-boot request: blindly requesting saved fixed contract %lumV before PDO discovery",
                  saved_target_mv);
         return requestFixedVoltage(saved_target_mv, startup_current_ma);
-    }
-
-    if (saved_target_mv > AppConfig::EPR_SPR_MAX_MV) {
-        LOG_INFO("Startup pre-boot request: blindly requesting saved EPR target %lumV before PDO discovery",
-                 saved_target_mv);
-        return requestAvsVoltage(saved_target_mv, startup_current_ma);
     }
 
     if (snapshot.type == SavedStartupContractType::PPS && saved_target_mv < 5000) {
@@ -865,9 +865,7 @@ bool PdManager::requestContract(const TPS26750_SourceCapability& pdo) {
 bool PdManager::requestFixedVoltage(uint32_t voltage_mv, uint32_t current_ma) {
     LOG_INFO("Requesting Fixed: %lumV @ %lumA", voltage_mv, current_ma);
     cancelEprEntry();
-    if (!_startup_requesting && _epr_exit_state == EprExitState::NONE) {
-        cancelStartupRestore();  // An explicit request replaces the saved one
-    }
+    noteExplicitRequest();
 
     // EPR safe exit: if currently in EPR and target is SPR, initiate 3-step exit
     if (_epr_exit_state == EprExitState::NONE && needsEprExit(voltage_mv, false)) {
@@ -998,9 +996,7 @@ bool PdManager::sendFixedRequest(uint32_t voltage_mv, uint32_t current_ma) {
 bool PdManager::requestPpsVoltage(uint32_t voltage_mv, uint32_t current_ma, int8_t pdo_index) {
     LOG_INFO("Requesting PPS: %lumV @ %lumA (PDO index %d)", voltage_mv, current_ma, pdo_index);
     cancelEprEntry();
-    if (!_startup_requesting && _epr_exit_state == EprExitState::NONE) {
-        cancelStartupRestore();  // An explicit request replaces the saved one
-    }
+    noteExplicitRequest();
 
     // EPR safe exit: if currently in EPR and target is PPS (SPR), initiate 3-step exit
     if (_epr_exit_state == EprExitState::NONE && needsEprExit(voltage_mv, true)) {
@@ -1029,9 +1025,7 @@ bool PdManager::requestPpsVoltage(uint32_t voltage_mv, uint32_t current_ma, int8
 bool PdManager::requestAvsVoltage(uint32_t voltage_mv, uint32_t current_ma, int8_t pdo_index) {
     LOG_INFO("Requesting AVS: %lumV @ %lumA (PDO index %d)", voltage_mv, current_ma, pdo_index);
     cancelEprEntry();
-    if (!_startup_requesting && _epr_exit_state == EprExitState::NONE) {
-        cancelStartupRestore();  // An explicit request replaces the saved one
-    }
+    noteExplicitRequest();
 
     // Mirror the fixed-request EPR exit guard here as well. A direct EPR->SPR
     // AVS transition can hard-reset the charger, so route it through the staged
@@ -1416,6 +1410,7 @@ void PdManager::handlePdInterrupt() {
     if (hw.pdController.isInterruptSet(events, 1)) {
         LOG_WARN("PD Hard Reset received");
         logPdRegisters("hard reset");
+        _guard_quiet_since = nil_time;  // VBUS may collapse any moment now
 
         // Invalidate everything
         _pdos_valid = false;
@@ -1788,10 +1783,11 @@ bool PdManager::negotiateStartupContract(bool allow_epr_wait) {
                 LOG_WARN("Startup negotiation: the last attempts to restore %lumV cut the power, staying at the current voltage",
                          pdo.voltage_mv);
                 _restore_blocked = true;
-                _restore_failed = true;
+                _restore_abandoned = true;
                 return false;
             }
             _restore_guard_open = true;
+            _guard_quiet_since = nil_time;
         }
 
         _startup_requesting = true;
@@ -1862,13 +1858,55 @@ void PdManager::cancelStartupRestore() {
         cancelEprEntry();
     }
     _restore_active = false;
+}
+
+void PdManager::noteExplicitRequest() {
+    if (_startup_requesting || _epr_exit_state != EprExitState::NONE) {
+        return;  // Sent by the restore or by an EPR exit step, not by the user
+    }
+    // The user's choice replaces the saved contract and lets the restore try again next time.
+    cancelStartupRestore();
+    _restore_abandoned = true;
     _restore_guard_open = false;
     settings.endEprRestore();
+}
+
+void PdManager::serviceRestoreGuard() {
+    if (!_restore_guard_open) {
+        return;
+    }
+    // The charger accepts a request before VBUS moves, and a hard reset is reported before
+    // VBUS collapses. Only having survived for a while proves that the power was not cut.
+    if (isVoltageInTransition()) {
+        _guard_quiet_since = nil_time;
+        return;
+    }
+    if (is_nil_time(_guard_quiet_since)) {
+        _guard_quiet_since = get_absolute_time();
+        return;
+    }
+    if (absolute_time_diff_us(_guard_quiet_since, get_absolute_time()) / 1000 >= RESTORE_GUARD_HOLD_MS) {
+        _restore_guard_open = false;
+        settings.endEprRestore();
+    }
+}
+
+bool PdManager::isVoltageInTransition() const {
+    // The last EPR step is a plain request, so look for one still unanswered as well.
+    return isEprTransitionActive() || (_restore_active && _pdo_count > 0) ||
+           (_negotiation_state == NegotiationState::REQUESTING &&
+            _requested_voltage_mv > AppConfig::EPR_SPR_MAX_MV);
 }
 
 void PdManager::serviceStartupRestore() {
     if (!_restore_active || _negotiation_state == NegotiationState::REQUESTING || isEprTransitionActive() ||
         absolute_time_diff_us(_restore_next, get_absolute_time()) < 0) {
+        return;
+    }
+
+    if (hw.loadSwitch.read()) {
+        cancelStartupRestore();  // Never move the voltage under a load
+        _restore_abandoned = true;
         return;
     }
 
@@ -1884,10 +1922,21 @@ void PdManager::serviceStartupRestore() {
     const bool better_target = wants_epr && has_epr && !_restore_saw_epr;
 
     if (found && _restore_requested && isRequestedContractReached() && !may_find_epr && !better_target) {
+        // The contract is reported when the charger accepts it: let an EPR ramp finish.
+        if (is_nil_time(_restore_reached)) {
+            _restore_reached = get_absolute_time();
+        }
+        if (_active_contract.voltage_mv > AppConfig::EPR_SPR_MAX_MV &&
+            absolute_time_diff_us(_restore_reached, get_absolute_time()) / 1000 < RESTORE_EPR_SETTLE_MS) {
+            _restore_next = make_timeout_time_ms(RESTORE_EPR_POLL_MS);
+            return;
+        }
         LOG_INFO("Startup restore: done at %lumV", _active_contract.voltage_mv);
         cancelStartupRestore();
         return;
     }
+
+    _restore_reached = nil_time;
 
     uint32_t elapsed_ms = absolute_time_diff_us(_restore_start, get_absolute_time()) / 1000;
     uint32_t timeout_ms = found ? RESTORE_TIMEOUT_MS : RESTORE_NO_PDO_TIMEOUT_MS;
@@ -1897,7 +1946,7 @@ void PdManager::serviceStartupRestore() {
         logPdRegisters("restore failed");
         cancelStartupRestore();
         if (found) {
-            _restore_failed = true;
+            _restore_abandoned = true;
             // Withdraw the unanswered request: the TPS must not follow it later on its own.
             if (_active_contract.valid && !_active_contract.is_pps && !_active_contract.is_avs) {
                 sendFixedRequest(_active_contract.voltage_mv, _active_contract.current_ma);
