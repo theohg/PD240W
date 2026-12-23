@@ -226,6 +226,8 @@ PdManager::PdManager()
     , _restore_reached(nil_time)
     , _restore_abandoned(false)
     , _guard_quiet_since(nil_time)
+    , _tuning_hold_until(nil_time)
+    , _epr_settle_until(nil_time)
     , _prime_time(nil_time)
     , _prime_reached(nil_time)
 {
@@ -271,6 +273,12 @@ void PdManager::init() {
 // ============================================================================
 
 void PdManager::update() {
+    // A contract is reported when the charger accepts it: VBUS may still ramp for a while.
+    if (_negotiation_state == NegotiationState::REQUESTING &&
+        _requested_voltage_mv > AppConfig::EPR_SPR_MAX_MV) {
+        _epr_settle_until = make_timeout_time_ms(EPR_SETTLE_MS);
+    }
+
     // Handle pending PD interrupts
     if (Interrupts::handlePdInterrupt()) {
         handlePdInterrupt();
@@ -673,7 +681,13 @@ void PdManager::serviceKeepAlive(ProgrammableContract& c) {
         return;
     }
 
-    const bool auto_enabled = c.is_avs ? settings.isAutoAvsEnabled() : settings.isAutoPpsEnabled();
+    // Tuning moves the contract away from the requested voltage. Until the startup restore
+    // and auto-output have checked that voltage, only keep the contract alive.
+    const bool tuning_held = _restore_active ||
+                             (!is_nil_time(_tuning_hold_until) &&
+                              absolute_time_diff_us(get_absolute_time(), _tuning_hold_until) > 0);
+    const bool auto_enabled = !tuning_held &&
+        (c.is_avs ? settings.isAutoAvsEnabled() : settings.isAutoPpsEnabled());
     const char* const label = c.is_avs ? "AVS" : "PPS";
 
     uint32_t elapsed_ms = absolute_time_diff_us(c.last_refresh, get_absolute_time()) / 1000;
@@ -750,6 +764,7 @@ void PdManager::clearRequestedContract() {
 }
 
 bool PdManager::primeStartupContract() {
+    _tuning_hold_until = make_timeout_time_ms(TUNING_BOOT_HOLD_MS);
     _startup_requesting = true;
     bool requested = sendStartupPrime();
     _startup_requesting = false;
@@ -1839,6 +1854,7 @@ void PdManager::armStartupRestore() {
         return;  // Once per boot
     }
     _restore_start = get_absolute_time();
+    _tuning_hold_until = make_timeout_time_ms(TUNING_HOLD_MS);
 
     if (_restore_blocked || settings.getStartupNegotiationMode() != StartupContractMode::LAST_USED) {
         return;
@@ -1866,6 +1882,7 @@ void PdManager::noteExplicitRequest() {
     }
     // The user's choice replaces the saved contract and lets the restore try again next time.
     cancelStartupRestore();
+    _tuning_hold_until = nil_time;
     _restore_abandoned = true;
     _restore_guard_open = false;
     settings.endEprRestore();
@@ -1895,7 +1912,27 @@ bool PdManager::isVoltageInTransition() const {
     // The last EPR step is a plain request, so look for one still unanswered as well.
     return isEprTransitionActive() || (_restore_active && _pdo_count > 0) ||
            (_negotiation_state == NegotiationState::REQUESTING &&
-            _requested_voltage_mv > AppConfig::EPR_SPR_MAX_MV);
+            _requested_voltage_mv > AppConfig::EPR_SPR_MAX_MV) ||
+           (!is_nil_time(_epr_settle_until) &&
+            absolute_time_diff_us(get_absolute_time(), _epr_settle_until) > 0);
+}
+
+bool PdManager::withdrawUnansweredRestore() {
+    if (!_restore_active) {
+        return true;
+    }
+    // The charger may have sent its PDOs since the last poll: then the restore goes on.
+    invalidatePdoCache();
+    if (getPdoCount() > 0) {
+        return false;
+    }
+    // The TPS still holds the saved voltage from the pre-boot request and would follow it
+    // as soon as the charger answers.
+    cancelStartupRestore();
+    sendFixedRequest(5000, AppConfig::STARTUP_REQUEST_MIN_MA);
+    clearRequestedContract();  // A charger without PD never answers
+    _negotiation_state = NegotiationState::IDLE;
+    return true;
 }
 
 void PdManager::serviceStartupRestore() {
@@ -1927,11 +1964,12 @@ void PdManager::serviceStartupRestore() {
             _restore_reached = get_absolute_time();
         }
         if (_active_contract.voltage_mv > AppConfig::EPR_SPR_MAX_MV &&
-            absolute_time_diff_us(_restore_reached, get_absolute_time()) / 1000 < RESTORE_EPR_SETTLE_MS) {
+            absolute_time_diff_us(_restore_reached, get_absolute_time()) / 1000 < EPR_SETTLE_MS) {
             _restore_next = make_timeout_time_ms(RESTORE_EPR_POLL_MS);
             return;
         }
         LOG_INFO("Startup restore: done at %lumV", _active_contract.voltage_mv);
+        _tuning_hold_until = make_timeout_time_ms(TUNING_HOLD_MS);
         cancelStartupRestore();
         return;
     }
@@ -1944,8 +1982,10 @@ void PdManager::serviceStartupRestore() {
         LOG_WARN("Startup restore: giving up after %u attempts, staying at %lumV",
                  _restore_attempts, _active_contract.voltage_mv);
         logPdRegisters("restore failed");
-        cancelStartupRestore();
-        if (found) {
+        if (!found) {
+            withdrawUnansweredRestore();
+        } else {
+            cancelStartupRestore();
             _restore_abandoned = true;
             // Withdraw the unanswered request: the TPS must not follow it later on its own.
             if (_active_contract.valid && !_active_contract.is_pps && !_active_contract.is_avs) {

@@ -167,6 +167,9 @@ public:
     void armStartupRestore();
     void cancelStartupRestore();
     bool isStartupRestoreActive() const { return _restore_active; }
+    // Drop a restore the charger has not answered, so that VBUS stays where it is. Returns
+    // false when the charger just answered: the restore then goes on.
+    bool withdrawUnansweredRestore();
     // The saved contract could not be restored, or the user chose another one meanwhile.
     bool isStartupContractAbandoned() const { return _restore_abandoned; }
 
@@ -325,6 +328,11 @@ private:
     absolute_time_t _restore_reached;
     bool _restore_abandoned;
     absolute_time_t _guard_quiet_since;
+    absolute_time_t _tuning_hold_until;
+    absolute_time_t _epr_settle_until;
+    static constexpr uint32_t EPR_SETTLE_MS = 1000;   // Longest EPR supply transition
+    static constexpr uint32_t TUNING_HOLD_MS = 1000;  // Covers the "Ready!" screen
+    static constexpr uint32_t TUNING_BOOT_HOLD_MS = 10000;  // Longer than the boot screen
     absolute_time_t _prime_time;
     absolute_time_t _prime_reached;
     static constexpr uint32_t PRIME_SETTLE_TIMEOUT_MS = 1000;
@@ -332,7 +340,6 @@ private:
     static constexpr uint32_t RESTORE_NO_PDO_TIMEOUT_MS = 5000;  // Probably not a PD charger
     static constexpr uint32_t RESTORE_POLL_MS = 300;
     static constexpr uint32_t RESTORE_EPR_WAIT_MS = 500;
-    static constexpr uint32_t RESTORE_EPR_SETTLE_MS = 1000;  // Longest EPR supply transition
     static constexpr uint32_t RESTORE_EPR_POLL_MS = 100;
     static constexpr uint32_t RESTORE_GUARD_HOLD_MS = 2000;
     static constexpr uint8_t RESTORE_MAX_ATTEMPTS = 3;

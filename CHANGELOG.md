@@ -6,7 +6,7 @@
 
 - A saved 28/36/48 V fixed contract no longer sends the board into an endless reboot loop with chargers that reject a direct jump from 5 V. The firmware now waits at 5 V for the charger's profiles, then climbs in steps (5 V, 20 V, 28 V, target). Selecting these voltages from the menu or the CLI uses the same steps.
 - Restoring the saved contract no longer gives up when the charger answers late or misses a request: the firmware retries for up to 12 s, in the background if needed. If three restores in a row cut the power, it stays at 5 V until another voltage is selected.
-- The output can no longer be switched on during boot or while the voltage is climbing to a 28/36/48 V target, and auto-output waits for the saved voltage to be reached.
+- The output can no longer be switched on during boot or while the voltage is climbing to a 28/36/48 V target, and auto-output waits for the saved voltage to be reached. If the output is switched on before the charger has answered, the voltage stays at 5 V.
 - Auto-dim and the 20 s menu timeout now work. Before, neither fired until the Flash EEPROM screen had been opened once. Output buttons count as activity too.
 - Accumulated charge (screen and `MEAS:CHARGE?`) no longer reads 1000x too high.
 - Chargers offering PPS up to 21 V are no longer mistaken for EPR chargers, which hid their 28 V and higher profiles.

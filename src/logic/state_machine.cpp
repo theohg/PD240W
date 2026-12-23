@@ -1355,6 +1355,9 @@ void StateMachine::serviceAutoOutput() {
         _auto_output_pending = false;  // Turned off while the restore was running
         return;
     }
+    if (pdManager.isVoltageInTransition()) {
+        return;
+    }
     if (!pdManager.isRequestedContractSatisfied() || pdManager.isStartupContractAbandoned()) {
         if (!pdManager.isStartupRestoreActive()) {
             // Drop it now: it must not fire later, when the user picks a voltage.
@@ -1384,13 +1387,11 @@ OutputResult StateMachine::setLoadSwitch(bool on) {
             return OutputResult::NO_POWER_MONITOR;
         }
         // Never raise the voltage under a load the user connected at a lower one: wait for
-        // the climb to end, and drop a restore that has not started yet.
-        if (_state == AppState::BOOT || pdManager.isVoltageInTransition()) {
+        // the climb to end, and drop a restore the charger has not answered yet.
+        if (_state == AppState::BOOT || pdManager.isVoltageInTransition() ||
+            !pdManager.withdrawUnansweredRestore()) {
             LOG_WARN("Load switch refused: voltage still changing");
             return OutputResult::VOLTAGE_CHANGING;
-        }
-        if (pdManager.isStartupRestoreActive()) {
-            pdManager.cancelStartupRestore();
         }
         _auto_output_pending = false;
         // Clear the INA228 fault latch before enabling so a stale ALERT does not
