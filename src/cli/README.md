@@ -2,10 +2,16 @@
 
 ## Connection
 
-The PD240W exposes a serial CLI over USB CDC at **115200 baud, 8N1**. Lines are terminated with `\n`.
+The PD240W exposes a serial CLI at **115200 baud, 8N1**. Lines are terminated with `\n`. The
+transport is a build-time choice (`PD240W_STDIO_UART` / `PD240W_STDIO_USB` cache options in
+`CMakeLists.txt`); both backends can be enabled at once.
 
 > [!NOTE]
-> On the current PCB revision, native USB CDC requires the USB D+/D- rework described in the repository [README](../../README.md).
+> **Shipped images use the UART console** (GP16 TX / GP29 RX). On the current PCB the board's
+> USB-C port is the PD input and is unavailable as a CLI/debug port while a charger is connected,
+> so the CLI runs over UART. Native USB CDC additionally requires the USB D+/D- rework described in
+> the repository [README](../../README.md); a dedicated debug/CLI USB-C port is planned for V2
+> hardware. Enable it in a build with `-DPD240W_STDIO_USB=ON`.
 
 **Finding the serial port:**
 
@@ -41,6 +47,8 @@ minicom -D /dev/ttyACM0 -b 115200
 | `NOT_AVAILABLE` | Operation not possible (e.g. PPS command with no PPS contract, buck with low VBUS) |
 | `FAULT_ACTIVE` | Output command rejected because a safety fault is active |
 | `NO_POWER_MONITOR` | Load switch refused: INA228 power monitor did not initialize (no current sensing / overcurrent protection) |
+| `NO_FAULT` | `SYST:FAULT:ACK` when the device is not in a fault state |
+| `NOT_QUERYABLE` | Query form (`?`) sent to an action-only command |
 
 ### Log Output
 
@@ -63,12 +71,14 @@ Receiving any serial command puts the device in **REMOTE** mode:
 
 | Command | Arguments | Response | Description |
 |---------|-----------|----------|-------------|
-| `*IDN?` | — | `PD240W,HWA.1,FWv2.0.0` | Device identification |
+| `*IDN?` | — | `PD240W,HWA.1,FWv2.0.4` | Device identification |
 | `SYST:STAT?` | — | `MAIN` / `FAULT:OVERTEMP` / ... | System state |
 | `SYST:UPTIME?` | — | `12345` | Uptime in seconds |
+| `SYST:RESET?` | — | `POWERON` / `REBOOT` / `WATCHDOG` | Why the board last booted: power applied or lost, requested reboot, or main-loop stall |
 | `SYST:REBOOT` | — | `OK` | Software reboot (watchdog reset) |
 | `SYST:BOOTSEL` | — | `OK` | Reboot into BOOTSEL (UF2 flash mode) |
 | `SYST:LOC` | — | `OK` | Exit remote mode, return to local control |
+| `SYST:FAULT:ACK` | — | `OK` / `ERR NO_FAULT` | Acknowledge/clear an active FAULT (remote equivalent of the front-panel click); returns to MAIN |
 
 ### Output Control
 
@@ -91,7 +101,7 @@ Receiving any serial command puts the device in **REMOTE** mode:
 | `MEAS:ENERGY?` | — | `1234` | Accumulated energy since boot in mWh |
 | `MEAS:CHARGE?` | — | `1234` | Accumulated charge since boot in mAh |
 | `MEAS:VBUS?` | — | `20100` | Pre-switch VBUS voltage in mV (from ADC) |
-| `MEAS:ALL?` | — | `20000,1500,30000,452,380,1234` | volt_mv, curr_ma, pow_mw, temp_c×10, itemp_c×10, energy_mwh |
+| `MEAS:ALL?` | — | `20000,1500,30000,452,380,1234,20100,56` | volt_mv, curr_ma, pow_mw, temp_c×10, itemp_c×10, energy_mwh, vbus_mv, charge_mah (the trailing vbus_mv/charge_mah were appended after v2.0.4) |
 
 ### PD Contract Management
 
@@ -165,7 +175,7 @@ OK
 > PD:PPS 9500
 OK
 > MEAS:ALL?
-9480,0,0,312,298,0
+9480,0,0,312,298,0,9520,0
 > CURR:LIM 2000
 OK
 > CURR:LIM?
@@ -190,7 +200,7 @@ OK
 from pd240w import PD240W
 
 with PD240W("/dev/ttyACM0") as psu:
-    print(psu.identity())           # PD240W,HWA.1,FWv2.0.0
+    print(psu.identity())           # PD240W,HWA.1,FWv2.0.4
     print(psu.list_pdos())          # ['0:5000/3000', '1:9000/3000', ...]
     psu.select_pdo(3)               # Select 20V
     psu.output(True)                # Enable output

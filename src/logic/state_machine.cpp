@@ -1005,10 +1005,16 @@ void StateMachine::handleAdjustState(EncoderEvent event) {
 void StateMachine::handleFaultState(EncoderEvent event) {
     // Click to acknowledge fault and return to main
     if (event == EncoderEvent::CLICK) {
-        LOG_INFO("Fault acknowledged");
-        _fault_type = FaultType::NONE;
-        transitionTo(AppState::MAIN);
+        acknowledgeFault();
     }
+}
+
+bool StateMachine::acknowledgeFault() {
+    if (_state != AppState::FAULT) return false;
+    LOG_INFO("Fault acknowledged");
+    _fault_type = FaultType::NONE;
+    transitionTo(AppState::MAIN);
+    return true;
 }
 
 // ============================================================================

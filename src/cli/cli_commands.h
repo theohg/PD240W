@@ -13,9 +13,12 @@ namespace CliCmd {
 void idn(const char* arg);
 void systStat(const char* arg);
 void systUptime(const char* arg);
+void systReset(const char* arg);  // Query: last boot cause (WATCHDOG / REBOOT / POWERON)
+void captureResetCause();         // Latch the boot cause; call before watchdog_enable()
 void systReboot(const char* arg);
 void systBootsel(const char* arg);
 void systLoc(const char* arg);
+void systFaultAck(const char* arg);  // Action: acknowledge/clear an active FAULT
 
 // Output Control
 void outpSw(const char* arg);

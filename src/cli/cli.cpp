@@ -49,9 +49,11 @@ static const CommandEntry commands[] = {
     {"*IDN",         true,  false, CliCmd::idn},
     {"SYST:STAT",    true,  false, CliCmd::systStat},
     {"SYST:UPTIME",  true,  false, CliCmd::systUptime},
+    {"SYST:RESET",   true,  false, CliCmd::systReset},
     {"SYST:REBOOT",  false, true,  CliCmd::systReboot},
     {"SYST:BOOTSEL", false, true,  CliCmd::systBootsel},
     {"SYST:LOC",     false, true,  CliCmd::systLoc},
+    {"SYST:FAULT:ACK", false, true, CliCmd::systFaultAck},
 
     // Output control (queryable: ? returns ON/OFF)
     {"OUTP:SW",      false, false, CliCmd::outpSw},
@@ -191,6 +193,7 @@ void init() {
     _line_overflowed = false;
     g_cli_log_enabled = true;
     _remote_mode = false;
+    CliCmd::captureResetCause();
 }
 
 void update() {

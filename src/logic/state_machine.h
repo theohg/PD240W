@@ -121,6 +121,12 @@ public:
     OutputResult setLoadSwitch(bool on);
     OutputResult set17vBuck(bool on);
 
+    // Acknowledge an active FAULT and return to MAIN. This is the exact path the
+    // front-panel encoder click takes (handleFaultState) so the CLI SYST:FAULT:ACK
+    // command and the physical control behave identically. Returns false (no-op) if
+    // not currently in FAULT.
+    bool acknowledgeFault();
+
     // Get current fault type
     FaultType getFaultType() const { return _fault_type; }
 

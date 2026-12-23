@@ -83,6 +83,30 @@ void systUptime(const char* /*arg*/) {
     Cli::respond(buf);
 }
 
+// Why the board last booted, latched by captureResetCause().
+static const char* s_reset_cause = "POWERON";
+
+void captureResetCause() {
+    // The watchdog block also performs deliberate reboots (SYST:REBOOT, UF2 flash),
+    // so the reason register alone cannot tell them from a stalled main loop. The
+    // SDK marks a real timeout with a magic word in a scratch register, but
+    // watchdog_enable() rewrites that word: read it before the watchdog is armed.
+    if (watchdog_enable_caused_reboot()) {
+        s_reset_cause = "WATCHDOG";
+    } else if (watchdog_caused_reboot()) {
+        s_reset_cause = "REBOOT";
+    } else {
+        s_reset_cause = "POWERON";
+    }
+}
+
+void systReset(const char* /*arg*/) {
+    // Diagnoses unexpected mid-session resets. "WATCHDOG": the main loop stalled.
+    // "REBOOT": requested reboot. "POWERON": cold start or brownout (e.g. VBUS
+    // commanded down to the PPS floor while the MCU is powered from it).
+    Cli::respond(s_reset_cause);
+}
+
 void systReboot(const char* /*arg*/) {
     Cli::respond("OK");
     sleep_ms(10);  // Allow response to transmit
@@ -98,6 +122,18 @@ void systBootsel(const char* /*arg*/) {
 void systLoc(const char* /*arg*/) {
     Cli::exitRemoteMode();
     Cli::respond("OK");
+}
+
+void systFaultAck(const char* /*arg*/) {
+    // Remote equivalent of the front-panel encoder click that clears a fault:
+    // same state-machine path, so a fault can be cleared over serial without the
+    // ~10s reboot round-trip. The INA228 latch is cleared on the next OUTP:SW ON
+    // (shared setLoadSwitch policy), exactly as after a front-panel acknowledge.
+    if (stateMachine.acknowledgeFault()) {
+        Cli::respond("OK");
+    } else {
+        Cli::error("NO_FAULT");
+    }
 }
 
 // -------------------------------------------------------------------------
@@ -208,15 +244,24 @@ void measAll(const char* /*arg*/) {
     const SafetyState& s = safety.getState();
     double mwh = hw.powerMonitor.getMilliWattHour();
     if (mwh < 0.0) mwh = 0.0;
+    double mah = hw.powerMonitor.getMilliAmpHour();
+    if (mah < 0.0) mah = 0.0;
+    float vbus_v = hw.adc.getVBUS();
 
-    char buf[80];
-    snprintf(buf, sizeof(buf), "%u,%u,%u,%d,%d,%u",
+    // Fields: volt_mv, curr_ma, pow_mw, temp_c10, itemp_c10, energy_mwh,
+    //         vbus_mv, charge_mah. The trailing vbus/charge were appended so
+    //         positional readers of the original six stay valid; host tools
+    //         accept both the 6- and 8-field forms.
+    char buf[96];
+    snprintf(buf, sizeof(buf), "%u,%u,%u,%d,%d,%u,%u,%u",
              toMilliUnsigned(s.ina_voltage_v),
              toMilliUnsigned(s.current_a),
              toMilliUnsigned(s.power_w),
              (int)(s.temperature_c * 10.0f),
              (int)(s.ina_temperature_c * 10.0f),
-             (unsigned)mwh);
+             (unsigned)mwh,
+             toMilliUnsigned(vbus_v),
+             (unsigned)mah);
     Cli::respond(buf);
 }
 
